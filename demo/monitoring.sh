@@ -5,7 +5,7 @@
 source demo/lib.sh
 
 pf() { kubectl -n "$1" port-forward "svc/$2" "$3" >/dev/null 2>&1; }   # namespace service локальный:удалённый
-restore() { kill $PROM $GL 2>/dev/null; kubectl apply -k "$ROOT/deploy/k8s/app" >/dev/null 2>&1; }
+restore() { kill $PROM $GL 2>/dev/null || true; kubectl apply -k "$ROOT/deploy/k8s/app" >/dev/null 2>&1; }
 trap restore EXIT
 
 pf monitoring prometheus 19090:9090 & PROM=$!

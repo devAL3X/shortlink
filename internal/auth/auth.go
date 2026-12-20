@@ -8,12 +8,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
 
+	"github.com/devAL3X/shortlink/internal/cache"
 	"github.com/devAL3X/shortlink/internal/links"
 	"github.com/devAL3X/shortlink/internal/store"
 )
@@ -106,12 +108,15 @@ func (s *Service) Authenticate(ctx context.Context, r *http.Request) (User, erro
 		return User{}, links.ErrNotFound
 	}
 	id, err := s.sessions.SessionUser(ctx, c.Value)
-	if err != nil {
+	if errors.Is(err, cache.ErrNoSession) {
 		return User{}, links.ErrNotFound
+	}
+	if err != nil {
+		return User{}, fmt.Errorf("session lookup: %w", err) // хранилище сессий недоступно — не «аноним»
 	}
 	su, err := s.db.UserByID(ctx, id)
 	if err != nil {
-		return User{}, links.ErrNotFound
+		return User{}, err // нет пользователя — ErrNotFound, недоступна база — другая ошибка
 	}
 	return User{ID: su.ID, Login: su.Login, Role: su.Role}, nil
 }
@@ -161,11 +166,18 @@ func (s *Service) ListUsers(ctx context.Context) ([]User, error) {
 // Middleware кладёт пользователя запроса в контекст, если cookie сессии валиден.
 func (s *Service) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if u, err := s.Authenticate(r.Context(), r); err == nil {
+		u, err := s.Authenticate(r.Context(), r)
+		switch {
+		case err == nil:
 			r = r.WithContext(WithUser(r.Context(), u))
 			// HAProxy снимает лимит WAF с адреса только по этому заголовку: его ставит
 			// сервер после проверки сессии, подделать cookie в запросе недостаточно
 			w.Header().Set("X-Session", "valid")
+		case !errors.Is(err, links.ErrNotFound):
+			// сессия есть, но проверить её нельзя (база или Redis недоступны): это сбой,
+			// а не «не вошёл» — иначе отказ БД выглядит как 401 и остаётся незамеченным
+			writeError(w, http.StatusServiceUnavailable, "session store unavailable")
+			return
 		}
 		next.ServeHTTP(w, r)
 	})

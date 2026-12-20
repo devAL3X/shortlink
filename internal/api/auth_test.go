@@ -49,7 +49,7 @@ func TestLinkOwner(t *testing.T) {
 func TestSameOriginRejectsCrossSiteAndNonJSON(t *testing.T) {
 	tests := []struct {
 		name, method, origin, ctype, fwdHost string
-		want                                int
+		want                                 int
 	}{
 		{"json со своего сайта", http.MethodPost, "https://localhost", "application/json", "localhost", http.StatusNoContent},
 		{"json без Origin (curl)", http.MethodPost, "", "application/json", "", http.StatusNoContent},
