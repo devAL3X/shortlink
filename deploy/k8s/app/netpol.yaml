@@ -1,0 +1,89 @@
+# Сегментация сети (этап 4): всё запрещено, ниже — только легитимные пути.
+# Сегменты — метки tier: edge (frontend), app (api, worker), data (postgres, redis, rabbitmq).
+# HAProxy (вход) описан в edge/haproxy.yaml.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+# DNS нужен всем, иначе не резолвятся имена сервисов
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+          podSelector: {matchLabels: {k8s-app: kube-dns}}
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+---
+# edge: принимает запросы от HAProxy, ходит только в api
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: tier-edge
+spec:
+  podSelector: {matchLabels: {tier: edge}}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: [{podSelector: {matchLabels: {app: haproxy}}}]
+      ports: [{port: 8080}]
+  egress:
+    - to: [{podSelector: {matchLabels: {app: api}}}]
+      ports: [{port: 8080}]
+---
+# app: только к данным по их рабочим портам
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: tier-app
+spec:
+  podSelector: {matchLabels: {tier: app}}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: [{podSelector: {matchLabels: {tier: edge}}}]
+      ports: [{port: 8080}]
+  egress:
+    - to: [{podSelector: {matchLabels: {app: postgres}}}]
+      ports: [{port: 5432}]
+    - to: [{podSelector: {matchLabels: {app: redis}}}]
+      ports: [{port: 6379}]
+    - to: [{podSelector: {matchLabels: {app: rabbitmq}}}]
+      ports: [{port: 5672}]
+---
+# data: принимает только перечисленное; наружу (интернет) — ничего
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: tier-data
+spec:
+  podSelector: {matchLabels: {tier: data}}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: [{podSelector: {matchLabels: {tier: app}}}]
+      ports: [{port: 5432}, {port: 6379}, {port: 5672}]
+    - from: [{podSelector: {matchLabels: {app: postgres}}}]   # репликация standby -> primary
+      ports: [{port: 5432}]
+    - from: [{podSelector: {matchLabels: {app: rabbitmq}}}]   # обмен внутри кластера
+    - from: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}}]
+      ports: [{port: 5432}, {port: 6379}, {port: 15672}, {port: 15692}]
+  egress:   # исходящие нужны только rabbitmq (кластер) и postgres (репликация)
+    - to: [{podSelector: {matchLabels: {app: rabbitmq}}}]
+    - to: [{podSelector: {matchLabels: {app: postgres}}}]
+---
+# мониторинг снимает метрики со всех подов
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-monitoring
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}}]
