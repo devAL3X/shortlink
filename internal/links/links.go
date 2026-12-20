@@ -7,8 +7,8 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
-	"math/big"
 	"log/slog"
+	"math/big"
 	"time"
 )
 
@@ -24,6 +24,7 @@ type Link struct {
 	URL       string    `json:"url"`
 	Clicks    int64     `json:"clicks"`
 	CreatedAt time.Time `json:"created_at"`
+	Owner     string    `json:"owner,omitempty"` // логин создателя (заполняется в списке)
 }
 
 // alphabet без похожих символов (0/O, 1/l/I), чтобы коды читались с экрана.
@@ -43,13 +44,14 @@ func NewCode(n int) string {
 }
 
 // Store — хранение ссылок в PostgreSQL.
+// owner — id пользователя, которому принадлежат ссылки; 0 — администратор, все ссылки.
 type Store interface {
-	Create(ctx context.Context, url string) (Link, error) // INSERT
-	Get(ctx context.Context, code string) (Link, error)   // SELECT одной строки
-	List(ctx context.Context) ([]Link, error)             // SELECT списка
-	UpdateURL(ctx context.Context, code, url string) error // UPDATE
-	Delete(ctx context.Context, code string) error        // DELETE
-	RecordClick(ctx context.Context, code string) error   // UPDATE счётчика + INSERT события
+	Create(ctx context.Context, url string, owner int64) (Link, error)  // INSERT
+	Get(ctx context.Context, code string) (Link, error)                 // SELECT одной строки
+	List(ctx context.Context, owner int64) ([]Link, error)              // SELECT списка
+	UpdateURL(ctx context.Context, code, url string, owner int64) error // UPDATE
+	Delete(ctx context.Context, code string, owner int64) error         // DELETE
+	RecordClick(ctx context.Context, code string) error                 // UPDATE счётчика + INSERT события
 }
 
 // Cache — кэш редиректов в Redis.
@@ -82,26 +84,27 @@ func New(store Store, cache Cache, pub Publisher, ttl time.Duration, log *slog.L
 }
 
 // Create сокращает url: INSERT в БД.
-func (s *Service) Create(ctx context.Context, url string) (Link, error) {
-	return s.Store.Create(ctx, url)
+// owner — пользователь, от имени которого действует запрос; 0 — администратор.
+func (s *Service) Create(ctx context.Context, url string, owner int64) (Link, error) {
+	return s.Store.Create(ctx, url, owner)
 }
 
 // List возвращает все ссылки со статистикой.
-func (s *Service) List(ctx context.Context) ([]Link, error) {
-	return s.Store.List(ctx)
+func (s *Service) List(ctx context.Context, owner int64) ([]Link, error) {
+	return s.Store.List(ctx, owner)
 }
 
 // Update меняет целевой URL и сбрасывает кэш.
-func (s *Service) Update(ctx context.Context, code, url string) error {
-	if err := s.Store.UpdateURL(ctx, code, url); err != nil {
+func (s *Service) Update(ctx context.Context, code, url string, owner int64) error {
+	if err := s.Store.UpdateURL(ctx, code, url, owner); err != nil {
 		return err
 	}
 	return s.Cache.Del(ctx, code)
 }
 
 // Delete удаляет ссылку из БД и кэша.
-func (s *Service) Delete(ctx context.Context, code string) error {
-	if err := s.Store.Delete(ctx, code); err != nil {
+func (s *Service) Delete(ctx context.Context, code string, owner int64) error {
+	if err := s.Store.Delete(ctx, code, owner); err != nil {
 		return err
 	}
 	return s.Cache.Del(ctx, code)

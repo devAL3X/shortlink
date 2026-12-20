@@ -1,43 +1,43 @@
 #!/usr/bin/env bash
-# Этап 4: сегментация сетей и правила firewall.
-# Показываем, что разрешённые связи работают, а запрещённые — нет.
+# Этап 4: сегментация сети и NetworkPolicy. Для каждого сегмента запускается
+# тестовый под с той же меткой tier — значит, на него действуют те же правила.
 source demo/lib.sh
 
-step "Топология сегментов (docker network inspect)"
-for net in edge app data; do
-    info "shortlink_$net: $(docker network inspect shortlink_$net --format '{{range .Containers}}{{.Name}} {{end}}')"
-done
+step "Сегменты (metки tier) и правила NetworkPolicy"
+k get networkpolicy -o custom-columns='ПОЛИТИКА:.metadata.name,СЕГМЕНТ:.spec.podSelector.matchLabels.tier,ТИПЫ:.spec.policyTypes[*]'
+info "edge: $(k get pods -l tier=edge --no-headers | awk '{print $1}' | tr '\n' ' ')"
+info "app:  $(k get pods -l tier=app --no-headers | awk '{print $1}' | tr '\n' ' ')"
+info "data: $(k get pods -l tier=data --no-headers | awk '{print $1}' | tr '\n' ' ')"
 
-step "РАЗРЕШЕНО: frontend -> api (сегмент app)"
-expect_ok "frontend может обращаться к api" \
-    docker exec shortlink-frontend wget -q -O- -T 3 http://api:8080/hello
+# probe "метки" "описание" host port ожидание(allow|deny)
+probe() {
+    local out
+    out=$(in_pod "$1" alpine sh -c "sleep 3; nc -z -w 3 $3 $4 2>&1 && echo ALLOW || echo DENY")
+    if echo "$out" | grep -q ALLOW; then
+        [ "$5" = allow ] && pass "$2 — проходит" || { fail "$2 — проходит, а должен быть запрещён"; FAILURES=$((FAILURES+1)); }
+    else
+        [ "$5" = deny ] && pass "$2 — запрещён" || { fail "$2 — запрещён, а должен проходить"; FAILURES=$((FAILURES+1)); }
+    fi
+}
 
-step "РАЗРЕШЕНО: api -> PostgreSQL / Redis / RabbitMQ (сегмент data)"
-expect_ok "api -> postgres-primary:5432" docker exec shortlink-api sh -c 'nc -w 2 postgres-primary 5432 </dev/null'
-expect_ok "api -> redis:6379" docker exec shortlink-api sh -c 'nc -w 2 redis 6379 </dev/null'
-expect_ok "api -> rabbitmq1:5672" docker exec shortlink-api sh -c 'nc -w 2 rabbitmq1 5672 </dev/null'
+step "Разрешённые пути"
+probe "tier=edge,app=client" "edge (frontend) -> api:8080" api 8080 allow
+probe "tier=app,app=client"  "app (api, worker) -> postgres:5432" postgres-primary 5432 allow
+probe "tier=app,app=client"  "app -> redis:6379" redis 6379 allow
+probe "tier=app,app=client"  "app -> rabbitmq:5672" rabbitmq-0.rabbitmq 5672 allow
+probe "tier=data,app=client" "data: standby postgres-1 -> primary postgres-0:5432 (репликация)" postgres-0.postgres 5432 allow
+probe "tier=data,app=client" "data: rabbitmq-0 -> rabbitmq-2 (кластер)" rabbitmq-2.rabbitmq 4369 allow
 
-step "РАЗРЕШЕНО: worker -> RabbitMQ / PostgreSQL (сегмент data)"
-expect_ok "worker -> rabbitmq2:5672" docker exec shortlink-worker sh -c 'nc -w 2 rabbitmq2 5672 </dev/null'
-expect_ok "worker -> postgres-primary:5432" docker exec shortlink-worker sh -c 'nc -w 2 postgres-primary 5432 </dev/null'
+step "Запрещённые пути"
+probe "tier=edge,app=client" "edge -> postgres:5432" postgres-primary 5432 deny
+probe "tier=edge,app=client" "edge -> redis:6379" redis 6379 deny
+probe "tier=edge,app=client" "edge -> rabbitmq:5672" rabbitmq-0.rabbitmq 5672 deny
+probe "tier=app,app=client"  "app -> frontend:8080 (обратно к входу)" frontend 8080 deny
+probe "tier=app,app=client"  "app -> rabbitmq management UI:15672" rabbitmq-0.rabbitmq 15672 deny
+probe "tier=data,app=client" "data -> api:8080" api 8080 deny
+probe "tier=data,app=client" "data -> redis:6379 (мимо api)" redis 6379 deny
+probe "tier=data,app=client" "data -> интернет 1.1.1.1:443" 1.1.1.1 443 deny
 
-step "ЗАПРЕЩЕНО: из сегмента edge к api и к сегменту данных"
-# посторонний контейнер только в edge — как скомпрометированный узел внешнего контура
-expect_fail "edge -> api:8080" docker run --rm --network shortlink_edge busybox nc -w 2 api 8080
-expect_fail "edge -> postgres-primary:5432" docker run --rm --network shortlink_edge busybox nc -w 2 postgres-primary 5432
-expect_fail "edge -> redis:6379" docker run --rm --network shortlink_edge busybox nc -w 2 redis 6379
-expect_fail "edge -> rabbitmq1:5672" docker run --rm --network shortlink_edge busybox nc -w 2 rabbitmq1 5672
-
-step "ЗАПРЕЩЕНО: из сегмента app напрямую к данным (мимо api)"
-expect_fail "app -> postgres-primary:5432" docker run --rm --network shortlink_app busybox nc -w 2 postgres-primary 5432
-expect_fail "app -> redis:6379" docker run --rm --network shortlink_app busybox nc -w 2 redis 6379
-expect_fail "app -> rabbitmq1:5672" docker run --rm --network shortlink_app busybox nc -w 2 rabbitmq1 5672
-expect_ok "app -> api:8080 (единственная разрешённая связь)" docker run --rm --network shortlink_app busybox nc -w 2 api 8080
-
-step "ЗАПРЕЩЕНО: исходящий трафик из сегмента данных (internal network)"
-expect_fail "data -> example.com:443 (интернет)" docker run --rm --network shortlink_data busybox nc -w 3 example.com 443
-
-step "Наружу опубликованы только 8080 (frontend) и 15672 (rabbitmq management)"
-docker ps --filter name=shortlink --format '   {{.Names}}: {{.Ports}}'
-
+step "Наружу опубликованы только 80 и 443"
+k get svc -o custom-columns='СЕРВИС:.metadata.name,ТИП:.spec.type,ПОРТЫ:.spec.ports[*].nodePort' | grep -v '<none>.*<none>'
 summary

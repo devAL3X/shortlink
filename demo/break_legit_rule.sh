@@ -1,33 +1,20 @@
 #!/usr/bin/env bash
-# Этап 4: демонстрация, что произойдёт при запрещении ЛЕГИТИМНОГО правила.
-# Отключаем api от сегмента данных — приложение должно сломаться
-# (ошибки БД в /healthz и в операциях записи), затем возвращаем всё обратно.
+# Этап 4: запретили нужное легитимное правило (app -> данные) — приложение ломается.
 source demo/lib.sh
 
-step "Исходное состояние: всё здорово"
-expect_ok "healthz = 200" curl -sf localhost:8080/healthz
-info "$(curl -s localhost:8080/healthz)"
+step "Исходное состояние: healthz 200"
+wait_healthy; pass "healthz 200, все компоненты доступны"
 
-step "ЗАПРЕЩАЕМ легитимное правило: api -> data"
-docker network disconnect shortlink_data shortlink-api
-info "api отключён от shortlink_data"
+step "Удаляем легитимное правило tier-app (app -> postgres/redis/rabbitmq)"
+k delete networkpolicy tier-app --wait=true
 sleep 3
+expect_status 503 "healthz больше не 200 (postgres/redis/rabbitmq недоступны)" "$BASE/healthz"
 
-step "Приложение падает: healthz = 503, запись невозможна"
-CODE_HTTP=$(curl -s -o /tmp/hz.json -w '%{http_code}' localhost:8080/healthz)
-info "healthz HTTP $CODE_HTTP: $(cat /tmp/hz.json)"
-if [ "$CODE_HTTP" = "503" ]; then pass "healthz корректно сообщает об отказе (503)"; else fail "ожидали 503, получили $CODE_HTTP"; fi
-CREATE_HTTP=$(curl -s -o /tmp/err.json -w '%{http_code}' -X POST localhost:8080/api/links \
-    -H 'Content-Type: application/json' -d '{"url":"https://example.com"}')
-info "POST /api/links HTTP $CREATE_HTTP: $(cat /tmp/err.json)"
-if [ "$CREATE_HTTP" = "500" ]; then pass "запись в БД не проходит — правило заблокировано"; else fail "ожидали 500, получили $CREATE_HTTP"; fi
+step "Восстанавливаем правило"
+kubectl apply -k deploy/k8s/app | grep tier-app
+wait_healthy; pass "healthz 200 — приложение снова работает"
 
-step "ВОЗВРАЩАЕМ правило: api -> data"
-docker network connect shortlink_data shortlink-api
-info "api снова подключён к shortlink_data, перезапускаем для чистых соединений"
-compose restart api >/dev/null
-for _ in $(seq 1 30); do curl -sf localhost:8080/healthz >/dev/null 2>&1 && break; sleep 2; done
-expect_ok "healthz снова 200" curl -sf localhost:8080/healthz
-expect_ok "запись снова работает" curl -sf -X POST localhost:8080/api/links -H 'Content-Type: application/json' -d '{"url":"https://example.com"}'
-
+step "Только 80 и 443 наружу: обратиться к api в обход входа нельзя"
+expect_fail "frontend:8080 с ноутбука не опубликован" curl -s -m 3 http://localhost:8080/hello
+expect_fail "postgres с ноутбука не опубликован" bash -c "exec 3<>/dev/tcp/localhost/5432"
 summary

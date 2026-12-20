@@ -16,9 +16,14 @@ kubectl apply -f deploy/k8s/app/namespace.yaml
 # конфиги, которые удобнее держать обычными файлами (SQL-схема, конфиг HAProxy)
 kubectl -n $NAME create configmap pg-initdb --from-file=migrations \
   --dry-run=client -o yaml | kubectl apply -f -
+# при изменении конфига HAProxy его под нужно перезапустить — сравниваем контрольную сумму
+SUM=$(cat deploy/k8s/edge/haproxy.cfg deploy/k8s/edge/blacklist.lst deploy/k8s/edge/waf-signatures.lst | sha256sum)
+PREV=$(kubectl -n $NAME get configmap haproxy-config -o jsonpath='{.metadata.annotations.checksum}' 2>/dev/null || true)
 kubectl -n $NAME create configmap haproxy-config \
   --from-file=deploy/k8s/edge/haproxy.cfg --from-file=deploy/k8s/edge/blacklist.lst \
-  --from-file=deploy/k8s/edge/waf-signatures.lst --dry-run=client -o yaml | kubectl apply -f -
+  --from-file=deploy/k8s/edge/waf-signatures.lst --dry-run=client -o yaml \
+  | sed "/^  name: haproxy-config$/a\  annotations:\n    checksum: $SUM" | kubectl apply -f -
+[ "$PREV" != "$SUM" ] && kubectl -n $NAME rollout restart deploy/haproxy
 [ -f deploy/k8s/edge/tls/out/tls.pem+key ] || deploy/k8s/edge/tls/gen-certs.sh
 
 for dir in app edge monitoring logging; do

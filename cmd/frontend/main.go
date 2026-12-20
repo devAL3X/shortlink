@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/devAL3X/shortlink/internal/config"
+	"github.com/devAL3X/shortlink/internal/metrics"
 	"github.com/devAL3X/shortlink/internal/web"
 )
 
@@ -50,11 +51,12 @@ func main() {
 	mux.Handle("/r/", proxy)
 	mux.Handle("GET /healthz", proxy)
 	mux.Handle("GET /hello", proxy)
+	mux.Handle("GET /metrics", metrics.Handler())
 	mux.Handle("/", ui)
 
 	srv := &http.Server{
 		Addr:              config.Env("LISTEN", ":8080"),
-		Handler:           mux,
+		Handler:           metrics.Middleware("frontend", mux),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/devAL3X/shortlink/internal/api"
+	"github.com/devAL3X/shortlink/internal/auth"
 	"github.com/devAL3X/shortlink/internal/cache"
 	"github.com/devAL3X/shortlink/internal/config"
 	"github.com/devAL3X/shortlink/internal/events"
@@ -46,10 +47,11 @@ func main() {
 	defer rabbit.Close()
 
 	svc := links.New(pg, rdb, rabbit, 5*time.Minute, log)
+	as := auth.New(pg, rdb, 8*time.Hour, log) // сессия живёт 8 часов
 
 	srv := &http.Server{
 		Addr:              config.Env("LISTEN", ":8080"),
-		Handler:           api.New(svc, log),
+		Handler:           api.New(svc, as, log),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 

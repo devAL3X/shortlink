@@ -82,3 +82,4 @@ spec:
             - name: RABBIT_ADDRS
               value: rabbitmq-0.rabbitmq:5672,rabbitmq-1.rabbitmq:5672,rabbitmq-2.rabbitmq:5672
           securityContext: {runAsNonRoot: true, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {cpu: 500m, memory: 128Mi}}

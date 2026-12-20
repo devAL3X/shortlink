@@ -1,0 +1,76 @@
+package api
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/devAL3X/shortlink/internal/auth"
+)
+
+func ok(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
+
+func TestRequireRole(t *testing.T) {
+	tests := []struct {
+		name string
+		user *auth.User
+		want int
+	}{
+		{"аноним не проходит", nil, http.StatusUnauthorized},
+		{"роль user не допускается к admin", &auth.User{Login: "bob", Role: auth.RoleUser}, http.StatusForbidden},
+		{"admin проходит", &auth.User{Login: "root", Role: auth.RoleAdmin}, http.StatusNoContent},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodGet, "/api/users", nil)
+			if tt.user != nil {
+				r = r.WithContext(auth.WithUser(r.Context(), *tt.user))
+			}
+			w := httptest.NewRecorder()
+			auth.RequireRole(auth.RoleAdmin, ok)(w, r)
+			if w.Code != tt.want {
+				t.Errorf("status = %d, want %d", w.Code, tt.want)
+			}
+		})
+	}
+}
+
+// LinkOwner: admin видит все ссылки (0), user — только свои.
+func TestLinkOwner(t *testing.T) {
+	if got := (&auth.User{ID: 7, Role: auth.RoleAdmin}).LinkOwner(); got != 0 {
+		t.Errorf("admin owner = %d, want 0", got)
+	}
+	if got := (&auth.User{ID: 7, Role: auth.RoleUser}).LinkOwner(); got != 7 {
+		t.Errorf("user owner = %d, want 7", got)
+	}
+}
+
+func TestSameOriginRejectsCrossSiteAndNonJSON(t *testing.T) {
+	tests := []struct {
+		name, method, origin, ctype string
+		want                        int
+	}{
+		{"json со своего сайта", http.MethodPost, "https://localhost", "application/json", http.StatusNoContent},
+		{"json без Origin (curl)", http.MethodPost, "", "application/json", http.StatusNoContent},
+		{"Origin чужого сайта", http.MethodPost, "https://evil.example", "application/json", http.StatusForbidden},
+		{"форма вместо json", http.MethodPost, "", "application/x-www-form-urlencoded", http.StatusUnsupportedMediaType},
+		{"GET без ограничений", http.MethodGet, "https://evil.example", "", http.StatusNoContent},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := httptest.NewRequest(tt.method, "https://localhost/api/links", strings.NewReader("{}"))
+			if tt.origin != "" {
+				r.Header.Set("Origin", tt.origin)
+			}
+			if tt.ctype != "" {
+				r.Header.Set("Content-Type", tt.ctype)
+			}
+			w := httptest.NewRecorder()
+			sameOrigin(http.HandlerFunc(ok)).ServeHTTP(w, r)
+			if w.Code != tt.want {
+				t.Errorf("status = %d, want %d", w.Code, tt.want)
+			}
+		})
+	}
+}

@@ -3,6 +3,8 @@ package cache
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"time"
 
@@ -43,4 +45,31 @@ func (c *Redis) Set(ctx context.Context, code, url string, ttl time.Duration) er
 // Del инвалидирует кэш (при изменении или удалении ссылки).
 func (c *Redis) Del(ctx context.Context, code string) error {
 	return c.rdb.Del(ctx, "link:"+code).Err()
+}
+
+// ErrNoSession — сессия не найдена или истекла.
+var ErrNoSession = errors.New("session not found")
+
+// NewSession создаёт сессию пользователя: случайный токен -> id пользователя, живёт ttl.
+func (c *Redis) NewSession(ctx context.Context, userID int64, ttl time.Duration) (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	token := hex.EncodeToString(b)
+	return token, c.rdb.Set(ctx, "session:"+token, userID, ttl).Err()
+}
+
+// SessionUser возвращает id пользователя по токену сессии.
+func (c *Redis) SessionUser(ctx context.Context, token string) (int64, error) {
+	id, err := c.rdb.Get(ctx, "session:"+token).Int64()
+	if errors.Is(err, redis.Nil) {
+		return 0, ErrNoSession
+	}
+	return id, err
+}
+
+// EndSession удаляет сессию (выход).
+func (c *Redis) EndSession(ctx context.Context, token string) error {
+	return c.rdb.Del(ctx, "session:"+token).Err()
 }
