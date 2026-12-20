@@ -75,7 +75,12 @@ func sameOrigin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			if o := r.Header.Get("Origin"); o != "" {
-				if u, err := url.Parse(o); err != nil || u.Host != r.Host {
+				// за прокси (frontend, HAProxy) адрес сайта — тот, что увидел браузер
+				host := r.Header.Get("X-Forwarded-Host")
+				if host == "" {
+					host = r.Host
+				}
+				if u, err := url.Parse(o); err != nil || u.Host != host {
 					httpError(w, http.StatusForbidden, "cross-site request rejected")
 					return
 				}

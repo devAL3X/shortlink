@@ -137,6 +137,9 @@ async function api(path, opts = {}) {
   return r;
 }
 
+// экранирование пользовательских данных при выводе (защита от XSS)
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+
 function showLogin() {
   me = null;
   $('#login-card').hidden = false; $('#app').hidden = true;
@@ -180,7 +183,6 @@ $('#create').onclick = async () => {
 
 async function loadLinks() {
   const links = await (await api('/api/links')).json();
-  const esc = s => String(s).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
   $('#links').innerHTML = (links || []).map(l => `
     <tr>
       <td><a class="code" href="/r/${l.code}" target="_blank">${l.code}</a></td>
