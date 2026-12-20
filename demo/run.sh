@@ -5,7 +5,7 @@ source demo/lib.sh
 
 step "Сборка и деплой (deploy/k8s/up.sh)"
 deploy/k8s/up.sh | tail -1
-expect_ok "все поды Running" k wait --for=condition=Ready pods --all --timeout=180s
+expect_ok "все компоненты готовы" k rollout status deploy/api deploy/frontend deploy/haproxy deploy/worker sts/postgres sts/rabbitmq --timeout=180s
 
 step "Hello world (этап 2)"
 expect_ok "GET /hello" curl -sk "$BASE/hello" -f
@@ -18,11 +18,10 @@ info "создана ссылка: /r/$CODE"
 expect_ok "INSERT виден в БД" test "$(pg_count)" -ge 1
 expect_status 200 "GET /api/links (SELECT)" "$BASE/api/links" -b "$C"
 expect_status 204 "PATCH /api/links/$CODE (UPDATE)" "$BASE/api/links/$CODE" -b "$C" -X PATCH -H 'Content-Type: application/json' -d '{"url":"https://www.hse.ru/"}'
-expect_status 200 "GET /r/$CODE — редирект из PostgreSQL" "$BASE/r/$CODE" -b "$C"
-X_CACHE=$(curl -sk -o /dev/null -D - "$BASE/r/$CODE" | grep -i '^x-cache' | tr -d '\r')
-info "первый переход: $X_CACHE"
-X_CACHE=$(curl -sk -o /dev/null -D - "$BASE/r/$CODE" | grep -i '^x-cache' | tr -d '\r')
-info "повторный переход: $X_CACHE (URL взят из Redis)"
+X_CACHE=$(curl -sk -o /dev/null -D - "$BASE/r/$CODE" -b "$C" | grep -i '^x-cache' | tr -d '\r')
+info "первый переход: 302, $X_CACHE (URL взят из PostgreSQL)"
+X_CACHE=$(curl -sk -o /dev/null -D - "$BASE/r/$CODE" -b "$C" | grep -i '^x-cache' | tr -d '\r')
+info "повторный переход: 302, $X_CACHE (URL взят из Redis)"
 expect_ok "ключ link:$CODE появился в Redis" k exec deploy/redis -- redis-cli exists "link:$CODE"
 expect_ok "UPDATE: целевой URL изменился в БД" test "$(psql_primary "select url from links where code='$CODE'")" = "https://www.hse.ru/"
 

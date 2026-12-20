@@ -36,6 +36,19 @@ func (p *PG) Close() { p.pool.Close() }
 // Ping используется обработчиком /healthz.
 func (p *PG) Ping(ctx context.Context) error { return p.pool.Ping(ctx) }
 
+// withRetry выполняет запись, а если соединение оказалось к узлу, который после
+// переключения стал standby ("read-only transaction", SQLSTATE 25006), — сбрасывает
+// пул и повторяет попытку: следующее соединение уйдёт уже к текущему master.
+func (p *PG) withRetry(write func() error) error {
+	err := write()
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) && pe.Code == "25006" {
+		p.pool.Reset()
+		err = write()
+	}
+	return err
+}
+
 // IsUniqueViolation сообщает, что ошибка — нарушение уникальности (занятый логин).
 func IsUniqueViolation(err error) bool {
 	var pe *pgconn.PgError
@@ -56,16 +69,18 @@ func (p *PG) Create(ctx context.Context, url string, owner int64) (links.Link, e
 	// коллизии кодов практически невозможны, но одна повторная попытка дешёвая
 	for range 3 {
 		code := links.NewCode(6)
-		err := p.pool.QueryRow(ctx,
-			`INSERT INTO links (code, url, user_id)
-			 VALUES ($1, $2, $3)
-			 RETURNING code, url, clicks, created_at`,
-			code, url, nullableID(owner),
-		).Scan(&l.Code, &l.URL, &l.Clicks, &l.CreatedAt)
-		if err == nil {
+		err := p.withRetry(func() error {
+			return p.pool.QueryRow(ctx,
+				`INSERT INTO links (code, url, user_id)
+				 VALUES ($1, $2, $3)
+				 RETURNING code, url, clicks, created_at`,
+				code, url, nullableID(owner),
+			).Scan(&l.Code, &l.URL, &l.Clicks, &l.CreatedAt)
+		})
+		switch {
+		case err == nil:
 			return l, nil
-		}
-		if IsUniqueViolation(err) {
+		case IsUniqueViolation(err):
 			continue
 		}
 		return links.Link{}, fmt.Errorf("insert link: %w", err)
@@ -113,8 +128,13 @@ func (p *PG) List(ctx context.Context, owner int64) ([]links.Link, error) {
 
 // UpdateURL — UPDATE целевого адреса (только своей ссылки, если owner != 0).
 func (p *PG) UpdateURL(ctx context.Context, code, url string, owner int64) error {
-	tag, err := p.pool.Exec(ctx,
-		`UPDATE links SET url = $2 WHERE code = $1 AND ($3 = 0 OR user_id = $3)`, code, url, owner)
+	var tag pgconn.CommandTag
+	err := p.withRetry(func() error {
+		var err error
+		tag, err = p.pool.Exec(ctx,
+			`UPDATE links SET url = $2 WHERE code = $1 AND ($3 = 0 OR user_id = $3)`, code, url, owner)
+		return err
+	})
 	if err != nil {
 		return fmt.Errorf("update link: %w", err)
 	}
@@ -126,8 +146,13 @@ func (p *PG) UpdateURL(ctx context.Context, code, url string, owner int64) error
 
 // Delete — DELETE ссылки (только своей, если owner != 0).
 func (p *PG) Delete(ctx context.Context, code string, owner int64) error {
-	tag, err := p.pool.Exec(ctx,
-		`DELETE FROM links WHERE code = $1 AND ($2 = 0 OR user_id = $2)`, code, owner)
+	var tag pgconn.CommandTag
+	err := p.withRetry(func() error {
+		var err error
+		tag, err = p.pool.Exec(ctx,
+			`DELETE FROM links WHERE code = $1 AND ($2 = 0 OR user_id = $2)`, code, owner)
+		return err
+	})
 	if err != nil {
 		return fmt.Errorf("delete link: %w", err)
 	}
@@ -140,21 +165,26 @@ func (p *PG) Delete(ctx context.Context, code string, owner int64) error {
 // RecordClick инкрементирует счётчик кликов (UPDATE)
 // и добавляет строку в журнал событий (INSERT).
 // Вызывается воркером после получения сообщения из RabbitMQ.
-func (p *PG) RecordClick(ctx context.Context, code string) error {
-	tag, err := p.pool.Exec(ctx,
-		`UPDATE links SET clicks = clicks + 1 WHERE code = $1`, code)
+func (p *PG) RecordClicks(ctx context.Context, counts map[string]int) error {
+	if len(counts) == 0 {
+		return nil
+	}
+	tx, err := p.pool.Begin(ctx)
 	if err != nil {
-		return fmt.Errorf("update clicks: %w", err)
+		return fmt.Errorf("begin: %w", err)
 	}
-	if tag.RowsAffected() == 0 {
-		return nil // ссылку удалили до обработки события — ничего не делаем
+	defer tx.Rollback(ctx) //nolint:errcheck // если Commit прошёл, Rollback безвреден
+	for code, n := range counts {
+		if _, err := tx.Exec(ctx,
+			`UPDATE links SET clicks = clicks + $2 WHERE code = $1`, code, n); err != nil {
+			return fmt.Errorf("update clicks: %w", err)
+		}
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO link_events (code, event) VALUES ($1, $2)`, code, fmt.Sprintf("clicked x%d", n)); err != nil {
+			return fmt.Errorf("insert link_event: %w", err)
+		}
 	}
-	_, err = p.pool.Exec(ctx,
-		`INSERT INTO link_events (code, event) VALUES ($1, 'clicked')`, code)
-	if err != nil {
-		return fmt.Errorf("insert link_event: %w", err)
-	}
-	return nil
+	return tx.Commit(ctx)
 }
 
 // User — учётная запись приложения.

@@ -46,8 +46,6 @@ func (f *fakeStore) Delete(_ context.Context, code string, _ int64) error {
 	return nil
 }
 
-func (f *fakeStore) RecordClick(_ context.Context, _ string) error { return nil }
-
 type fakeCache struct {
 	data map[string]string
 	hits int

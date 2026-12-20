@@ -55,6 +55,7 @@ func TestSameOriginRejectsCrossSiteAndNonJSON(t *testing.T) {
 		{"json без Origin (curl)", http.MethodPost, "", "application/json", http.StatusNoContent},
 		{"Origin чужого сайта", http.MethodPost, "https://evil.example", "application/json", http.StatusForbidden},
 		{"форма вместо json", http.MethodPost, "", "application/x-www-form-urlencoded", http.StatusUnsupportedMediaType},
+		{"DELETE без тела и заголовка Content-Type", http.MethodDelete, "", "", http.StatusNoContent},
 		{"GET без ограничений", http.MethodGet, "https://evil.example", "", http.StatusNoContent},
 	}
 	for _, tt := range tests {

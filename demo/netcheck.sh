@@ -3,11 +3,12 @@
 # тестовый под с той же меткой tier — значит, на него действуют те же правила.
 source demo/lib.sh
 
-step "Сегменты (metки tier) и правила NetworkPolicy"
+step "Сегменты (метки tier) и правила NetworkPolicy"
 k get networkpolicy -o custom-columns='ПОЛИТИКА:.metadata.name,СЕГМЕНТ:.spec.podSelector.matchLabels.tier,ТИПЫ:.spec.policyTypes[*]'
 info "edge: $(k get pods -l tier=edge --no-headers | awk '{print $1}' | tr '\n' ' ')"
 info "app:  $(k get pods -l tier=app --no-headers | awk '{print $1}' | tr '\n' ' ')"
 info "data: $(k get pods -l tier=data --no-headers | awk '{print $1}' | tr '\n' ' ')"
+info "правила внутри сегмента data точечные: репликация — только от postgres, кластер — только между нодами rabbitmq"
 
 # probe "метки" "описание" host port ожидание(allow|deny)
 probe() {
@@ -25,8 +26,9 @@ probe "tier=edge,app=client" "edge (frontend) -> api:8080" api 8080 allow
 probe "tier=app,app=client"  "app (api, worker) -> postgres:5432" postgres-primary 5432 allow
 probe "tier=app,app=client"  "app -> redis:6379" redis 6379 allow
 probe "tier=app,app=client"  "app -> rabbitmq:5672" rabbitmq-0.rabbitmq 5672 allow
-probe "tier=data,app=client" "data: standby postgres-1 -> primary postgres-0:5432 (репликация)" postgres-0.postgres 5432 allow
-probe "tier=data,app=client" "data: rabbitmq-0 -> rabbitmq-2 (кластер)" rabbitmq-2.rabbitmq 4369 allow
+probe "tier=data,app=postgres" "data: postgres (standby) -> postgres (master):5432 — репликация" postgres-primary 5432 allow
+probe "tier=data,app=rabbitmq" "data: rabbitmq -> rabbitmq:4369 — обмен внутри кластера" rabbitmq-2.rabbitmq 4369 allow
+probe "tier=data,app=redis" "data: redis -> postgres:5432 (сосед по сегменту)" postgres-primary 5432 deny
 
 step "Запрещённые пути"
 probe "tier=edge,app=client" "edge -> postgres:5432" postgres-primary 5432 deny

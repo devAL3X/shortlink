@@ -9,16 +9,27 @@ data:
     host    replication  replicator  all                         scram-sha-256
     host    all          all         all                         scram-sha-256
 
-  # Init-контейнер StatefulSet postgres. Pod 0 — primary (initdb делает сам образ);
-  # pod 1 — standby: при первом старте снимает базовую копию с primary (слот replica_1).
+  # Init-контейнер StatefulSet postgres. Роль пода определяет сервис postgres-primary:
+  # он указывает на текущего master. Если это не мы и данных ещё нет — снимаем базовую
+  # копию с master и становимся standby. Первый запуск кластера: pod 0 — master.
   pg-init.sh: |
     #!/bin/sh
     set -eu
-    [ "${POD_NAME##*-}" = "0" ] && exit 0
     [ -f "$PGDATA/PG_VERSION" ] && exit 0
-    until pg_isready -h postgres-0.postgres -q; do echo "жду primary"; sleep 2; done
-    pg_basebackup -h postgres-0.postgres -U replicator -D "$PGDATA" -Fp -Xs -R -C -S replica_1
-    echo "primary_conninfo = 'host=postgres-0.postgres port=5432 user=replicator password=$REPL_PASSWORD'" \
+    PRIMARY_IPS=$(getent hosts postgres-primary | awk '{print $1}' || true)
+    case " $PRIMARY_IPS " in
+      *" $POD_IP "*) exit 0 ;;   # master — это мы, initdb сделает сам образ postgres
+    esac
+    if [ -z "$PRIMARY_IPS" ] && [ "$POD_NAME" = postgres-0 ]; then exit 0; fi
+    until PRIMARY_IPS=$(getent hosts postgres-primary | awk '{print $1}') && [ -n "$PRIMARY_IPS" ]; do
+      echo "жду master"; sleep 2
+    done
+    export PGPASSWORD=$REPL_PASSWORD
+    # слот мог остаться от прежнего standby — удаляем, pg_basebackup создаст заново
+    psql -h postgres-primary -U replicator -d postgres -qtc \
+      "select pg_drop_slot('replica_1') from pg_slots where slot_name = 'replica_1'" || true
+    pg_basebackup -h postgres-primary -U replicator -D "$PGDATA" -Fp -Xs -R -C -S replica_1
+    echo "primary_conninfo = 'host=postgres-primary port=5432 user=replicator password=$REPL_PASSWORD'" \
       >> "$PGDATA/postgresql.auto.conf"
 
   rabbitmq.conf: |

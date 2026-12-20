@@ -1,31 +1,23 @@
 #!/usr/bin/env bash
-# Этап 5: резервное копирование и восстановление СУБД.
-# pg_dump -> DROP TABLE -> восстановление -> данные на месте.
+# Этап 5: резервное копирование и восстановление PostgreSQL (pg_dump / psql).
 source demo/lib.sh
+
 mkdir -p backups
+FILE=backups/shortlink_$(date +%Y%m%d_%H%M%S).sql
+step "Резервная копия master ($(primary_pod))"
+C=$(mktemp); expect_ok "вход admin" login_wait admin adminadmin "$C"
+N=$(pg_count); info "ссылок в БД: $N"
+k exec "$(primary_pod)" -- pg_dump -U shortlink shortlink > "$FILE"
+info "файл: $FILE ($(wc -l < "$FILE") строк)"
 
-step "1. Состояние до резервного копирования"
-P_BEFORE=$(docker exec shortlink-postgres-primary psql -U shortlink -tAc 'select count(*) from links')
-info "ссылок в БД: $P_BEFORE"
+step "Повреждение: таблицы удалены"
+psql_primary 'DROP TABLE link_events; DROP TABLE links; DROP TABLE users;' >/dev/null 2>&1
+expect_status 401 "данные недоступны (таблица users удалена — сессия не подтверждается)" "$BASE/api/links" -b "$C"
 
-step "2. Резервная копия (pg_dump, логический формат)"
-docker exec shortlink-postgres-primary pg_dump -U shortlink shortlink > backups/demo_backup.sql
-info "файл: backups/demo_backup.sql ($(wc -l < backups/demo_backup.sql) строк)"
-grep -c '^COPY ' backups/demo_backup.sql | sed 's/^/   таблиц с данными: /'
-
-step "3. КАТАСТРОФА: удаляем таблицы"
-docker exec shortlink-postgres-primary psql -U shortlink -q -c 'DROP TABLE link_events; DROP TABLE links;'
-info "таблицы links и link_events удалены"
-curl -s localhost:8080/api/links | sed 's/^/   ответ api: /'
-
-step "4. Восстановление из резервной копии"
-docker exec -i shortlink-postgres-primary psql -U shortlink -q -d shortlink < backups/demo_backup.sql
-info "копия применена"
-P_AFTER=$(docker exec shortlink-postgres-primary psql -U shortlink -tAc 'select count(*) from links')
-curl -s localhost:8080/api/links | head -c 300 | sed 's/^/   ответ api: /'; echo
-
-step "5. Проверка"
-if [ "$P_AFTER" -eq "$P_BEFORE" ]; then pass "данные восстановлены полностью ($P_AFTER ссылок)"; else fail "восстановлено $P_AFTER из $P_BEFORE"; fi
-expect_ok "запись после восстановления работает" curl -sf -X POST localhost:8080/api/links -H 'Content-Type: application/json' -d '{"url":"https://www.postgresql.org/docs/backup/"}'
-
+step "Восстановление из копии"
+k exec -i "$(primary_pod)" -- psql -U shortlink -d shortlink -q < "$FILE"
+info "ссылок в БД: $(pg_count) (было $N)"
+expect_ok "данные восстановлены" test "$(pg_count)" = "$N"
+expect_ok "сеанс пользователя пережил восстановление" login admin adminadmin "$C"
+expect_status 200 "приложение снова читает ссылки" "$BASE/api/links" -b "$C"
 summary

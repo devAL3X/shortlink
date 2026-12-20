@@ -51,7 +51,6 @@ type Store interface {
 	List(ctx context.Context, owner int64) ([]Link, error)              // SELECT списка
 	UpdateURL(ctx context.Context, code, url string, owner int64) error // UPDATE
 	Delete(ctx context.Context, code string, owner int64) error         // DELETE
-	RecordClick(ctx context.Context, code string) error                 // UPDATE счётчика + INSERT события
 }
 
 // Cache — кэш редиректов в Redis.

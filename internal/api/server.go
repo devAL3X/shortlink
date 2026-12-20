@@ -53,7 +53,9 @@ func New(svc *links.Service, as *auth.Service, log *slog.Logger) http.Handler {
 	mux.Handle("POST /api/users", s.admin(s.createUser))
 	mux.Handle("PATCH /api/users/{login}", s.admin(s.setRole))
 
-	return s.middleware(as.Middleware(sameOrigin(mux)))
+	// таймаут на запрос: соединение с отказавшим узлом БД не должно висеть
+	// до системного TCP-таймаута (минуты) — ошибка возвращается сразу
+	return http.TimeoutHandler(s.middleware(as.Middleware(sameOrigin(mux))), 10*time.Second, "request timeout")
 }
 
 // user пускает любого вошедшего, admin — только администратора.
@@ -78,7 +80,9 @@ func sameOrigin(next http.Handler) http.Handler {
 					return
 				}
 			}
-			if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+			// тело разрешено только в JSON: межсайтовая HTML-форма так отправить не может,
+			// а PATCH/DELETE без заголовка Origin возможны лишь при явном CORS-разрешении
+			if ct := r.Header.Get("Content-Type"); ct != "" && !strings.HasPrefix(ct, "application/json") {
 				httpError(w, http.StatusUnsupportedMediaType, "Content-Type must be application/json")
 				return
 			}
@@ -92,7 +96,8 @@ func (s *Server) hello(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second) // зависший компонент = сбой
+	defer cancel()
 	type component struct {
 		OK    bool   `json:"ok"`
 		Error string `json:"error,omitempty"`

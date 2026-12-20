@@ -29,5 +29,14 @@ kubectl -n $NAME create configmap haproxy-config \
 for dir in app edge monitoring logging; do
   [ -d deploy/k8s/$dir ] && kubectl apply -k deploy/k8s/$dir
 done
-kubectl -n $NAME rollout status deploy/haproxy --timeout=180s
+# первый запуск кластера: master становится pod 0 (после переключения метка уже на другом поде)
+[ -z "$(kubectl -n $NAME get endpointslices -l kubernetes.io/service-name=postgres-primary -o jsonpath='{.items[*].endpoints}' 2>/dev/null)" ] \
+  && kubectl -n $NAME label pod postgres-0 role=master --overwrite >/dev/null 2>&1 || true
+# тег образа не меняется, поэтому пересоздаём поды при изменении содержимого образов
+IMGSUM=$(docker image inspect shortlink/{api,frontend,worker}:local --format '{{.Id}}' | sha256sum)
+for d in api frontend worker; do
+  kubectl -n $NAME patch deploy $d --type merge -p \
+    "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"checksum/image\":\"$IMGSUM\"}}}}}" >/dev/null
+done
+kubectl -n $NAME rollout status deploy/haproxy deploy/api deploy/frontend --timeout=180s
 echo "готово: https://localhost  (самоподписанный сертификат, CA — deploy/k8s/edge/tls/out/ca.pem)"

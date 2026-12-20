@@ -36,6 +36,14 @@ expect_status() {
     if [ "$got" = "$want" ]; then pass "$desc ($got)"; else fail "$desc (получен $got, ожидается $want)"; FAILURES=$((FAILURES+1)); fi
 }
 
+# expect_5xx "описание" url [аргументы curl] — серверная ошибка (код 5xx)
+expect_5xx() {
+    local desc=$1 url=$2; shift 2
+    local got
+    got=$(curl -sk -o /dev/null -w '%{http_code}' "$@" "$url" || true)
+    case "$got" in 5*) pass "$desc ($got)";; *) fail "$desc (получен $got, ожидается 5xx)"; FAILURES=$((FAILURES+1));; esac
+}
+
 k() { kubectl -n "$NS" "$@"; }
 
 # tcp pod-тесты: nc host port — 0, если соединение установлено
@@ -93,3 +101,6 @@ summary() {
 }
 
 FAILURES=0
+
+# в начале демо: дождаться, пока после деплоя вход и приложение готовы принимать запросы
+wait_healthy >/dev/null 2>&1 || true

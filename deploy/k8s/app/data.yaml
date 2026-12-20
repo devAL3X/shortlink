@@ -10,27 +10,18 @@ spec:
   selector: {app: postgres}
   ports: [{port: 5432}]
 ---
-# postgres-primary указывает на тот под, который сейчас master.
-# При отказе master демо переключает selector на standby (demo/db_failover.sh).
+# postgres-primary ведёт к текущему master — поду с меткой role=master.
+# При отказе master демо повышает standby и переносит метку (demo/db_failover.sh).
 apiVersion: v1
 kind: Service
 metadata:
   name: postgres-primary
 spec:
   clusterIP: None
-  selector: {statefulset.kubernetes.io/pod-name: postgres-0}
+  selector: {app: postgres, role: master}
   ports: [{port: 5432}]
 ---
-apiVersion: v1
-kind: Service
-metadata:
-  name: postgres-replica
-spec:
-  clusterIP: None
-  selector: {statefulset.kubernetes.io/pod-name: postgres-1}
-  ports: [{port: 5432}]
----
-# Под 0 — primary, под 1 — standby (streaming replication).
+# Роль пода (master/standby) определяет сервис postgres-primary, см. pg-init.sh.
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -63,7 +54,7 @@ spec:
           envFrom: [{secretRef: {name: shortlink}}]
           env:
             - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
-            - {name: PGPASSWORD, valueFrom: {secretKeyRef: {name: shortlink, key: REPL_PASSWORD}}}
+            - {name: POD_IP, valueFrom: {fieldRef: {fieldPath: status.podIP}}}
           securityContext: {runAsUser: 70}   # postgres в alpine-образе
           volumeMounts:
             - {name: data, mountPath: /var/lib/postgresql/data}
@@ -130,7 +121,7 @@ spec:
             - {name: config, mountPath: /etc/rabbitmq/rabbitmq.conf, subPath: rabbitmq.conf}
             - {name: config, mountPath: /etc/rabbitmq/enabled_plugins, subPath: enabled_plugins}
             - {name: data, mountPath: /var/lib/rabbitmq}
-          readinessProbe: {exec: {command: [rabbitmq-diagnostics, -q, ping]}, periodSeconds: 10, timeoutSeconds: 8}
+          readinessProbe: {exec: {command: [nc, -z, 127.0.0.1, "5672"]}, periodSeconds: 10}   # rabbitmq-diagnostics поднимает Erlang VM и грузит CPU
       # Erlang-cookie кластера: образ 4.x принимает его только файлом с правами 600
       initContainers:
         - name: cookie
@@ -143,6 +134,16 @@ spec:
         - {name: config, configMap: {name: shortlink-config}}
         - {name: secret, secret: {secretName: shortlink, items: [{key: RABBITMQ_ERLANG_COOKIE, path: cookie}]}}
         - {name: data, emptyDir: {}}
+---
+# только готовые ноды кластера: по числу адресов api/worker понимают, что кластер собран
+apiVersion: v1
+kind: Service
+metadata:
+  name: rabbitmq-amqp
+spec:
+  clusterIP: None
+  selector: {app: rabbitmq}
+  ports: [{name: amqp, port: 5672}]
 ---
 apiVersion: v1
 kind: Service
