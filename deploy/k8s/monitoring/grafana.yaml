@@ -3,21 +3,28 @@
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: grafana-provisioning
+  name: grafana-datasources
 data:
   datasource.yml: |
     apiVersion: 1
     datasources:
       - name: Prometheus
         type: prometheus
+        uid: prom   # на него ссылаются панели дашборда
         url: http://prometheus:9090
         isDefault: true
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboards
+data:
   dashboard.yml: |
     apiVersion: 1
     providers:
       - name: shortlink
         type: file
-        options: {path: /var/lib/grafana/dashboards}
+        options: {path: /etc/grafana/provisioning/dashboards}
   shortlink.json: |
     {
      "uid": "shortlink",
@@ -132,7 +139,7 @@ data:
        "targets": [
         {
          "refId": "A",
-         "expr": "sum by (server) (rate(haproxy_http_req_total{proxy=\"frontend\"}[1m]))",
+         "expr": "sum by (server) (rate(haproxy_server_http_requests_total[1m]))",
          "legendFormat": "{{server}}"
         }
        ]
@@ -159,13 +166,13 @@ data:
        "targets": [
         {
          "refId": "A",
-         "expr": "sum by (code) (rate(haproxy_http_responses_total{proxy=\"https\", code=~\"4..|5..\"}[1m]))",
+         "expr": "sum by (code) (rate(haproxy_server_http_responses_total{code=~\"4xx|5xx\"}[1m]))",
          "legendFormat": "{{code}}"
         }
        ]
       },
       {
-       "type": "state",
+       "type": "timeseries",
        "title": "Доступность компонентов (1 = up)",
        "datasource": {
         "type": "prometheus",
@@ -267,7 +274,7 @@ data:
        "targets": [
         {
          "refId": "A",
-         "expr": "rabbitmq_queue_messages_ready{queue=\"link.clicked\"}",
+         "expr": "sum(rabbitmq_queue_messages_ready)",
          "legendFormat": "{{service}}"
         }
        ]
@@ -323,11 +330,11 @@ spec:
             - {name: GF_AUTH_ANONYMOUS_ORG_ROLE, value: Admin}
           ports: [{containerPort: 3000}]
           volumeMounts:
-            - {name: provisioning, mountPath: /etc/grafana/provisioning}
-            - {name: dashboard, mountPath: /var/lib/grafana/dashboards, subPath: shortlink.json}
+            - {name: datasources, mountPath: /etc/grafana/provisioning/datasources}
+            - {name: dashboards, mountPath: /etc/grafana/provisioning/dashboards}
       volumes:
-        - {name: provisioning, configMap: {name: grafana-provisioning}}
-        - {name: dashboard, configMap: {name: grafana-provisioning}}
+        - {name: datasources, configMap: {name: grafana-datasources}}
+        - {name: dashboards, configMap: {name: grafana-dashboards}}
 ---
 apiVersion: v1
 kind: Service
