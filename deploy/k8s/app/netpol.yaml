@@ -71,8 +71,6 @@ spec:
     - from: [{podSelector: {matchLabels: {app: postgres}}}]   # репликация standby -> primary
       ports: [{port: 5432}]
     - from: [{podSelector: {matchLabels: {app: rabbitmq}}}]   # обмен внутри кластера
-    - from: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}}]
-      ports: [{port: 5432}, {port: 6379}, {port: 15672}, {port: 15692}]
   egress:   # исходящие нужны только rabbitmq (кластер) и postgres (репликация)
     - to: [{podSelector: {matchLabels: {app: rabbitmq}}}]
     - to: [{podSelector: {matchLabels: {app: postgres}}}]

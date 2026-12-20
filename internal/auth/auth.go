@@ -29,9 +29,6 @@ const (
 // CookieName — имя cookie с токеном сессии.
 const CookieName = "session"
 
-// ErrForbidden — у пользователя нет права на операцию.
-var ErrForbidden = errors.New("forbidden")
-
 // Sessions — хранилище сессий (Redis).
 type Sessions interface {
 	NewSession(ctx context.Context, userID int64, ttl time.Duration) (string, error)

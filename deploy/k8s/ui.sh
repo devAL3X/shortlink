@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Открыть интерфейсы стенда (наружу они не опубликованы — только port-forward):
-#   ui.sh grafana | prometheus | rabbitmq
+#   ui.sh grafana | prometheus | rabbitmq | graylog
 set -euo pipefail
 case "${1:-grafana}" in
   grafana)     kubectl -n monitoring port-forward svc/grafana 3000:3000 ;;

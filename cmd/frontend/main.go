@@ -14,7 +14,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/devAL3X/shortlink/internal/config"
 	"github.com/devAL3X/shortlink/internal/metrics"
 	"github.com/devAL3X/shortlink/internal/web"
 )
@@ -26,14 +25,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	apiURL, err := url.Parse(config.Env("API_ADDR", "http://api:8080"))
-	if err != nil {
-		log.Error("bad API_ADDR", "err", err)
-		os.Exit(1)
-	}
-	// Пул соединений к api: по умолчанию Go держит лишь 2 свободных соединения на хост,
-	// и под нагрузкой открываются тысячи новых TCP-соединений в секунду — упор в лимит
-	// портов и ретрансмиты. 100 свободных соединений закрывают и пики, и обычный трафик.
+	apiURL, _ := url.Parse("http://api:8080")
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.MaxIdleConns, transport.MaxIdleConnsPerHost = 200, 100
 	proxy := &httputil.ReverseProxy{
@@ -63,7 +55,7 @@ func main() {
 	mux.Handle("/", ui)
 
 	srv := &http.Server{
-		Addr:              config.Env("LISTEN", ":8080"),
+		Addr:              ":8080",
 		Handler:           metrics.Middleware("frontend", mux),
 		ReadHeaderTimeout: 5 * time.Second,
 	}

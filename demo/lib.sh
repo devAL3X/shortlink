@@ -47,7 +47,6 @@ expect_5xx() {
 k() { kubectl -n "$NS" "$@"; }
 
 # tcp pod-тесты: nc host port — 0, если соединение установлено
-tcp_check() { nc -z -w 3 "$1" "$2"; }
 
 # in_pod "метки" image cmd... — одноразовый под, печатает его вывод
 # (поды демо помечены app=client — их сеть разрешает NetworkPolicy allow-clients)

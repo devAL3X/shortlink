@@ -84,14 +84,8 @@ func New(store Store, cache Cache, pub Publisher, ttl time.Duration, log *slog.L
 
 // Create сокращает url: INSERT в БД.
 // owner — пользователь, от имени которого действует запрос; 0 — администратор.
-func (s *Service) Create(ctx context.Context, url string, owner int64) (Link, error) {
-	return s.Store.Create(ctx, url, owner)
-}
 
 // List возвращает все ссылки со статистикой.
-func (s *Service) List(ctx context.Context, owner int64) ([]Link, error) {
-	return s.Store.List(ctx, owner)
-}
 
 // Update меняет целевой URL и сбрасывает кэш.
 func (s *Service) Update(ctx context.Context, code, url string, owner int64) error {

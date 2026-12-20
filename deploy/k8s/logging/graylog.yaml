@@ -23,7 +23,6 @@ spec:
             - {name: GRAYLOG_HTTP_EXTERNAL_URI, value: "http://127.0.0.1:9000/"}
             - {name: GRAYLOG_ELASTICSEARCH_HOSTS, value: "http://opensearch:9200"}
             - {name: GRAYLOG_MONGODB_URI, value: "mongodb://mongodb:27017/graylog"}
-            - {name: GRAYLOG_HTTP_ENABLE_CORS, value: "true"}
           ports: [{containerPort: 9000}, {containerPort: 12201}]
           readinessProbe: {httpGet: {path: /api, port: 9000}, periodSeconds: 10, timeoutSeconds: 5}
 ---

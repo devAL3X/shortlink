@@ -89,7 +89,7 @@ func newTestService() (*Service, *fakeStore, *fakeCache, *fakePub) {
 
 func TestResolveCacheMissFillsCacheAndPublishes(t *testing.T) {
 	svc, _, ca, pu := newTestService()
-	l, err := svc.Create(context.Background(), "https://hse.ru", 0)
+	l, err := svc.Store.Create(context.Background(), "https://hse.ru", 0)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -114,7 +114,7 @@ func TestResolveCacheMissFillsCacheAndPublishes(t *testing.T) {
 
 func TestResolveCacheHitSkipsStore(t *testing.T) {
 	svc, st, ca, pu := newTestService()
-	l, _ := svc.Create(context.Background(), "https://hse.ru", 0)
+	l, _ := svc.Store.Create(context.Background(), "https://hse.ru", 0)
 	_, _, _ = svc.Resolve(context.Background(), l.Code) // прогрев кэша
 
 	warmupCalls := len(st.calls)
@@ -141,7 +141,7 @@ func TestResolveCacheHitSkipsStore(t *testing.T) {
 
 func TestDeleteRemovesFromCache(t *testing.T) {
 	svc, _, ca, _ := newTestService()
-	l, _ := svc.Create(context.Background(), "https://hse.ru", 0)
+	l, _ := svc.Store.Create(context.Background(), "https://hse.ru", 0)
 	_, _, _ = svc.Resolve(context.Background(), l.Code)
 
 	if err := svc.Delete(context.Background(), l.Code, 0); err != nil {
@@ -157,7 +157,7 @@ func TestDeleteRemovesFromCache(t *testing.T) {
 
 func TestUpdateInvalidatesCache(t *testing.T) {
 	svc, _, ca, _ := newTestService()
-	l, _ := svc.Create(context.Background(), "https://old.example", 0)
+	l, _ := svc.Store.Create(context.Background(), "https://old.example", 0)
 	_, _, _ = svc.Resolve(context.Background(), l.Code)
 
 	if err := svc.Update(context.Background(), l.Code, "https://new.example", 0); err != nil {

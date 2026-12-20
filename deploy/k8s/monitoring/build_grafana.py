@@ -90,8 +90,6 @@ spec:
           image: grafana/grafana:12.2.0
           env:
             - {name: GF_SECURITY_ADMIN_PASSWORD, value: admin}
-            - {name: GF_AUTH_ANONYMOUS_ENABLED, value: "true"}   # демонстрационный стенд
-            - {name: GF_AUTH_ANONYMOUS_ORG_ROLE, value: Admin}
           ports: [{containerPort: 3000}]
           volumeMounts:
             - {name: datasources, mountPath: /etc/grafana/provisioning/datasources}

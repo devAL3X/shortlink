@@ -53,7 +53,6 @@
   .health { font-family: ui-monospace, monospace; font-size: 13px; }
   .health .ok  { color: var(--ok); }
   .health .bad { color: var(--err); }
-  .cachebox { margin-top: 12px; font-family: ui-monospace, monospace; font-size: 13px; color: var(--muted); }
   h2 { font-size: 17px; margin: 0 0 4px; }
   label { display:block; color: var(--muted); font-size: 13px; margin-bottom: 6px;}
 </style>
@@ -88,7 +87,6 @@
       <button id="create">Сократить</button>
     </div>
     <div id="result"></div>
-    <div class="cachebox" id="redirectinfo">Проверка редиректа: нажмите на короткую ссылку — здесь появятся код ответа и заголовок X-Cache.</div>
   </section>
 
   <section class="card">
@@ -217,20 +215,6 @@ $('#user-form').onsubmit = async e => {
     loadUsers();
   } catch (err) { $('#user-error').textContent = err.message; }
 };
-
-// показывает, откуда взят URL: HIT — из Redis, MISS — из PostgreSQL (через /resolve)
-document.addEventListener('click', async e => {
-  const a = e.target.closest('a[href^="/r/"]');
-  if (!a) return;
-  e.preventDefault();
-  const code = a.pathname.split('/').pop();
-  const r = await api('/api/links/' + code + '/resolve');
-  const j = await r.json();
-  $('#redirectinfo').innerHTML =
-    `GET /r/${j.code} → 302 Found · источник: <span class="pill ${j.cache.toLowerCase()}">${j.cache === 'HIT' ? 'HIT (Redis)' : 'MISS (PostgreSQL)'}</span> · Location: ${esc(j.target)}`;
-  window.open('/r/' + code, '_blank');
-  setTimeout(loadLinks, 1200); // worker успевает посчитать клик
-});
 
 async function loadHealth() {
   try {

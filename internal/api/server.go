@@ -43,11 +43,10 @@ func New(svc *links.Service, as *auth.Service, log *slog.Logger) http.Handler {
 	mux.HandleFunc("POST /api/logout", s.logout)
 	mux.HandleFunc("GET /api/me", auth.RequireRole(auth.RoleUser, s.me))
 
-	mux.Handle("POST /api/links", s.user(s.create))                    // INSERT
-	mux.Handle("GET /api/links", s.user(s.list))                       // SELECT
-	mux.Handle("PATCH /api/links/{code}", s.user(s.update))            // UPDATE
-	mux.Handle("DELETE /api/links/{code}", s.user(s.delete))           // DELETE + инвалидация кэша
-	mux.Handle("GET /api/links/{code}/resolve", s.user(s.resolveInfo)) // данные редиректа без 302 (для UI)
+	mux.Handle("POST /api/links", s.user(s.create))          // INSERT
+	mux.Handle("GET /api/links", s.user(s.list))             // SELECT
+	mux.Handle("PATCH /api/links/{code}", s.user(s.update))  // UPDATE
+	mux.Handle("DELETE /api/links/{code}", s.user(s.delete)) // DELETE + инвалидация кэша
 
 	mux.Handle("GET /api/users", s.admin(s.users))
 	mux.Handle("POST /api/users", s.admin(s.createUser))
@@ -146,7 +145,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, u auth.User) {
 		httpError(w, http.StatusBadRequest, "url must be an absolute http(s) URL")
 		return
 	}
-	l, err := s.svc.Create(r.Context(), req.URL, u.LinkOwner())
+	l, err := s.svc.Store.Create(r.Context(), req.URL, u.LinkOwner())
 	if err != nil {
 		s.log.ErrorContext(r.Context(), "create link", "err", err)
 		httpError(w, http.StatusInternalServerError, "storage error")
@@ -156,7 +155,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request, u auth.User) {
 }
 
 func (s *Server) list(w http.ResponseWriter, r *http.Request, u auth.User) {
-	ls, err := s.svc.List(r.Context(), u.LinkOwner())
+	ls, err := s.svc.Store.List(r.Context(), u.LinkOwner())
 	if err != nil {
 		s.log.ErrorContext(r.Context(), "list links", "err", err)
 		httpError(w, http.StatusInternalServerError, "storage error")
@@ -322,27 +321,6 @@ func (s *Server) redirect(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Cache", "MISS")
 	}
 	http.Redirect(w, r, target, http.StatusFound)
-}
-
-// resolveInfo — тот же путь разрешения кода (кэш -> БД), но JSON без 302.
-// Используется UI: браузерный fetch не даёт прочитать заголовки непроследованного редиректа.
-func (s *Server) resolveInfo(w http.ResponseWriter, r *http.Request, _ auth.User) {
-	code := r.PathValue("code")
-	target, fromCache, err := s.svc.Resolve(r.Context(), code)
-	if errors.Is(err, links.ErrNotFound) {
-		httpError(w, http.StatusNotFound, "link not found")
-		return
-	}
-	if err != nil {
-		s.log.ErrorContext(r.Context(), "resolve link", "code", code, "err", err)
-		httpError(w, http.StatusInternalServerError, "resolve error")
-		return
-	}
-	cache := "MISS"
-	if fromCache {
-		cache = "HIT"
-	}
-	writeJSON(w, http.StatusOK, map[string]string{"code": code, "target": target, "cache": cache})
 }
 
 func validURL(raw string) bool {

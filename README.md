@@ -42,7 +42,7 @@ deploy/k8s/logging/graylog-setup.sh   # приёмник GELF, уведомле�
 Откройте [https://localhost](https://localhost) — сертификат самоподписанный, CA лежит в `deploy/k8s/edge/tls/out/ca.pem`. Вход: `admin` / `adminadmin`. Интерфейсы наружу не опубликованы:
 
 ```bash
-deploy/k8s/ui.sh grafana     # http://localhost:3000  (вход без пароля, admin)
+deploy/k8s/ui.sh grafana     # http://localhost:3000  (admin / admin)
 deploy/k8s/ui.sh graylog     # http://localhost:9000  (admin / admin), Alerts & Events
 deploy/k8s/ui.sh prometheus
 deploy/k8s/ui.sh rabbitmq    # management UI (app / app)

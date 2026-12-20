@@ -22,8 +22,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	pg, err := store.New(ctx, config.Env("DATABASE_URL",
-		"postgres://shortlink:shortlink@postgres-primary:5432/shortlink"))
+	pg, err := store.New(ctx, config.Env("DATABASE_URL"))
 	if err != nil {
 		log.Error("connect postgres", "err", err)
 		os.Exit(1)
@@ -31,9 +30,9 @@ func main() {
 	defer pg.Close()
 
 	rabbit := events.New(
-		config.EnvList("RABBIT_ADDRS", "rabbitmq1:5672,rabbitmq2:5672,rabbitmq3:5672"),
-		config.Env("RABBIT_USER", "app"),
-		config.Env("RABBIT_PASS", "app"),
+		config.EnvList("RABBIT_ADDRS"),
+		config.Env("RABBITMQ_DEFAULT_USER"),
+		config.Env("RABBITMQ_DEFAULT_PASS"),
 		log,
 	)
 	defer rabbit.Close()

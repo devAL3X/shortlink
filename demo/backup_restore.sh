@@ -12,7 +12,7 @@ info "файл: $FILE ($(wc -l < "$FILE") строк)"
 
 step "Повреждение: таблицы удалены"
 psql_primary 'DROP TABLE link_events; DROP TABLE links; DROP TABLE users;' >/dev/null 2>&1
-expect_status 401 "данные недоступны (таблица users удалена — сессия не подтверждается)" "$BASE/api/links" -b "$C"
+expect_status 503 "данные недоступны (таблица users удалена — сессию нельзя проверить)" "$BASE/api/links" -b "$C"
 
 step "Восстановление из копии"
 k exec -i "$(primary_pod)" -- psql -U shortlink -d shortlink -q < "$FILE"
