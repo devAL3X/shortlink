@@ -1,0 +1,105 @@
+# Prometheus (этап 9): собирает метрики со всех компонентов стенда.
+# Один job по аннотации prometheus.io/scrape="true" на поде (приложение, HAProxy,
+# RabbitMQ) плюс node-exporter и kubelet (Linux и потребление ресурсов подами).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: prometheus
+---
+# чтение метрик kubelet ( cadvisor ) по всем узлам
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: prometheus-kubelet
+rules:
+  - apiGroups: [""]
+    resources: [pods, nodes]          # обнаружение целей (pod и node service discovery)
+    verbs: [list, watch]
+  - apiGroups: [""]
+    resources: [nodes/metrics, nodes/proxy]   # чтение метрик kubelet
+    verbs: [get]
+  - nonResourceURLs: ["/metrics/cadvisor"]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: prometheus-kubelet
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: prometheus-kubelet}
+subjects: [{kind: ServiceAccount, name: prometheus, namespace: monitoring}]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-config
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 5s
+    scrape_configs:
+      - job_name: pods          # поды с аннотацией prometheus.io/scrape
+        kubernetes_sd_configs: [{role: pod}]
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+            action: keep
+            regex: "true"
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_port, __meta_kubernetes_pod_ip]
+            action: replace
+            target_label: __address__
+            regex: (.+);(.+)
+            replacement: ${2}:${1}
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+            action: replace
+            target_label: __metrics_path__
+            regex: (.+)
+          - source_labels: [__meta_kubernetes_pod_label_app]
+            target_label: service
+          - source_labels: [__meta_kubernetes_pod_name]
+            target_label: pod
+      - job_name: node           # Linux: node-exporter на узле kind
+        static_configs: [{targets: [node-exporter:9100]}]
+      - job_name: postgres
+        static_configs: [{targets: [postgres-exporter:9187]}]
+      - job_name: redis
+        static_configs: [{targets: [redis-exporter:9121]}]
+      - job_name: kubelet        # CPU/память контейнеров
+        kubernetes_sd_configs: [{role: node}]
+        scheme: https
+        tls_config: {insecure_skip_verify: true}
+        authorization: {credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token}
+        relabel_configs:
+          - target_label: __metrics_path__
+            replacement: /metrics/cadvisor
+          - source_labels: [__meta_kubernetes_node_name]
+            target_label: node
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: prometheus
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: prometheus}
+  template:
+    metadata:
+      labels: {app: prometheus}
+    spec:
+      serviceAccountName: prometheus
+      containers:
+        - name: prometheus
+          image: prom/prometheus:v3.9.1
+          args: [--config.file=/etc/prometheus/prometheus.yml, --storage.tsdb.retention.time=2d]
+          ports: [{containerPort: 9090}]
+          volumeMounts:
+            - {name: config, mountPath: /etc/prometheus/prometheus.yml, subPath: prometheus.yml}
+      volumes:
+        - {name: config, configMap: {name: prometheus-config}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: prometheus
+spec:
+  selector: {app: prometheus}
+  ports: [{port: 9090}]

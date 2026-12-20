@@ -7,6 +7,9 @@ NAME=shortlink
 
 kind get clusters | grep -qx "$NAME" || kind create cluster --name "$NAME" --config deploy/k8s/kind-config.yaml
 
+# OpenSearch (хранение логов) требует большого числа mmap-областей на узле
+docker exec "$NAME-control-plane" sysctl -w vm.max_map_count=262144 >/dev/null
+
 for s in api frontend worker; do
   echo "сборка shortlink/$s"; docker build -q --build-arg SERVICE=$s -t "shortlink/$s:local" . >/dev/null
 done

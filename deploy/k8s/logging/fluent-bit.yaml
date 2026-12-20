@@ -1,0 +1,85 @@
+# Сбор журналов со всех компонентов (этап 10): Fluent Bit читает журналы контейнеров
+# на узле (всё, что сервисы пишут в stdout/stderr) и отправляет их в Graylog по GELF.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: fluent-bit-config
+data:
+  fluent-bit.conf: |
+    [SERVICE]
+        Flush         5
+        Parsers_File  parsers.conf
+        Plugins_File  enrich.lua
+
+    # имя файла журнала: <pod>_<namespace>_<container>-<id>.log -> тег kube.<namespace>.<pod>.<container>
+    [INPUT]
+        Name          tail
+        Path          /var/log/containers/*.log
+        Parser        cri
+        Tag           kube.<namespace_name>.<pod_name>.<container_name>
+        Tag_Regex     (?<pod_name>[a-z0-9](?:[-a-z0-9]*[a-z0-9])?(?:\.[a-z0-9](-?[a-z0-9]+)*)*)_(?<namespace_name>[^_]+)_(?<container_name>.+)-.*$
+        Mem_Buf_Limit 30MB
+
+    # из тега получаем поля, по которым удобно искать и строить правила:
+    # namespace, pod, container и app (имя сервиса без суффикса пода)
+    [FILTER]
+        Name          lua
+        Match         kube.*
+        script        enrich.lua
+        call          enrich
+
+    [OUTPUT]
+        Name          gelf
+        Match         *
+        Host          graylog.logging.svc
+        Port          12201
+        Mode          tcp
+        Gelf_Short_Message_Key log
+        Gelf_Timestamp_Key    time
+        Gelf_Host_Key         pod
+
+  parsers.conf: |
+    # строка журнала containerd: время, поток (stdout/stderr), тег, сообщение
+    [PARSER]
+        Name          cri
+        Format        regex
+        Regex         ^(?<time>[^ ]+) (?<stream>stdout|stderr) (?<_p>.) (?<log>.*)$
+        Time_Key      time
+        Time_Format   %Y-%m-%dT%H:%M:%S.%L%z
+
+  enrich.lua: |
+    function enrich(tag, timestamp, record)
+        local _, _, namespace, pod, container = string.find(tag, "^kube%.([^.]+)%.([^.]+)%.([^.]+)$")
+        if namespace == nil then
+            return 0, 0, 0
+        end
+        -- имя сервиса = имя пода без суффикса реплики: api-5f65c6f98-s75kb -> api
+        local app = string.gsub(pod, "%-[a-z0-9]+%-[a-z0-9]+$", "")   -- Deployment: api-5f65c6f98-s75kb
+        app = string.gsub(app, "%-%d+$", "")                             -- StatefulSet: rabbitmq-0
+        record.namespace = namespace
+        record.pod = pod
+        record.container = container
+        record.app = app
+        return 1, timestamp, record
+    end
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: fluent-bit
+spec:
+  selector:
+    matchLabels: {app: fluent-bit}
+  template:
+    metadata:
+      labels: {app: fluent-bit}
+    spec:
+      containers:
+        - name: fluent-bit
+          image: fluent/fluent-bit:3.2
+          volumeMounts:
+            - {name: varlog, mountPath: /var/log, readOnly: true}
+            - {name: config, mountPath: /fluent-bit/etc}
+      volumes:
+        - {name: varlog, hostPath: {path: /var/log}}
+        - {name: config, configMap: {name: fluent-bit-config}}

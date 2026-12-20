@@ -9,6 +9,9 @@ spec:
     matchLabels: {app: frontend}
   template:
     metadata:
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
       labels: {app: frontend, tier: edge}
     spec:
       containers:
@@ -39,6 +42,9 @@ spec:
     matchLabels: {app: api}
   template:
     metadata:
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
       labels: {app: api, tier: app}
     spec:
       # очередь объявляется при первом подключении — ждём, пока кластер RabbitMQ соберётся

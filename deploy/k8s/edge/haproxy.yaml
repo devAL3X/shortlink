@@ -21,6 +21,7 @@ spec:
   template:
     metadata:
       labels: {app: haproxy}
+      annotations: {prometheus.io/scrape: "true", prometheus.io/port: "8404", prometheus.io/path: /metrics}
     spec:
       containers:
         - name: haproxy

@@ -106,6 +106,7 @@ spec:
   template:
     metadata:
       labels: {app: rabbitmq, tier: data}
+      annotations: {prometheus.io/scrape: "true", prometheus.io/port: "15692"}   # встроенные метрики RabbitMQ
     spec:
       containers:
         - name: rabbitmq

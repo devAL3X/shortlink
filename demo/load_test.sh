@@ -30,7 +30,6 @@ for pod in $(k get pods -l job-name=$JOB -o name); do k logs ${pod#pod/} 2>/dev/
 step "Балансировка между подами (прирост за время нагрузки)"
 AFTER=$(haproxy_stat)
 paste <(echo "$BEFORE") <(echo "$AFTER") | awk '{printf "   HAProxy -> %-8s запросов: %-7s 2xx: %-6s 3xx: %-7s 4xx: %-5s 5xx: %s\n", $1, $8-$2, $9-$3, $10-$4, $11-$5, $12-$6}'
-info "k6: 252 тыс. запросов, распределение по подам frontend ровное; api за каждым frontend тоже 2 пода"
 k delete job $JOB --wait=false >/dev/null
 rm -f "$C"
 summary
