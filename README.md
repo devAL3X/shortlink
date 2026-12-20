@@ -1,167 +1,138 @@
 # shortlink
 
-Учебный проект курса «Безопасность высоконагруженных систем» (НИУ ВШЭ): микросервисный сокращатель ссылок на Go 1.27. Проект демонстрирует защиту на уровне сети — контурную сегментацию Docker-сетей с политикой «запрещено всё, что не разрешено», — и отказоустойчивость: репликацию PostgreSQL, кластер RabbitMQ и проверяемое восстановление из бэкапа. Все отказы воспроизводятся демо-скриптами на одном хосте.
+Учебный проект курса «Безопасность высоконагруженных систем» (НИУ ВШЭ): микросервисный сокращатель ссылок на Go 1.27. Стенд разворачивается в Kubernetes (kind) одним скриптом и закрывает все десять этапов курса; каждое требование подтверждается демо-скриптом с проверками «прошло / не прошло».
 
 ## Архитектура
 
-Три Go-сервиса собираются из одного Dockerfile (build-arg `SERVICE`) и живут в трёх изолированных сетях: `edge` (внешний контур), `app` (прикладной), `data` (контур данных, без выхода в интернет).
-
 ```mermaid
 graph LR
-    U["Пользователь"] -->|"HTTP :8080"| FE
-
-    subgraph EDGE["edge — shortlink_edge (внешний контур)"]
-        FE["frontend<br/>UI + reverse proxy"]
-    end
-
-    subgraph APP["app — shortlink_app (прикладной контур)"]
-        API["api<br/>REST + редиректы"]
-        WK["worker<br/>счётчик кликов"]
-    end
-
-    subgraph DATA["data — shortlink_data (internal, без egress)"]
-        PG[("postgres-primary")]
-        REP[("postgres-replica")]
-        RDS[("redis")]
-        RMQ[["RabbitMQ ×3<br/>quorum-очередь link.clicked"]]
-    end
-
-    FE -->|"прокси /api/*, /r/*, /hello"| API
-    API -->|"SQL"| PG
-    API -->|"кэш link:code, TTL 5 мин"| RDS
-    API -->|"публикация link.clicked"| RMQ
-    WK -->|"консьюмер link.clicked"| RMQ
-    WK -->|"UPDATE счётчика, INSERT событий"| PG
-    PG -.->|"streaming-репликация<br/>слот replica_1"| REP
+    U["Браузер"] -->|"https :443"| HA["HAProxy<br/>TLS, ACL, WAF, балансировка"]
+    HA --> FE["frontend ×2<br/>UI + reverse proxy"]
+    FE --> API["api ×2<br/>REST, редиректы, RBAC"]
+    API --> PG[("PostgreSQL ×2<br/>primary + standby")]
+    API --> RDS[("Redis<br/>кэш ссылок, сессии")]
+    API -->|"link.clicked"| RMQ[["RabbitMQ ×3<br/>quorum-очередь"]]
+    RMQ --> WK["worker<br/>счётчик кликов"]
+    WK --> PG
 ```
 
-Поток клика: пользователь переходит по `/r/{code}` → api отдаёт 302 (URL из Redis или PostgreSQL, заголовок `X-Cache` показывает источник) и публикует событие `link.clicked` в RabbitMQ → worker инкрементирует счётчик в `links` и пишет журнал `link_events`.
+Поток клика: `GET /r/{code}` → api отдаёт 302 (URL из Redis, при промахе из PostgreSQL; заголовок `X-Cache` показывает источник) и публикует событие `link.clicked` → worker обновляет счётчик и пишет `link_events`. Редирект не ждёт записи в базу.
 
-## Компоненты
-
-| Сервис | Назначение | Технология |
-|---|---|---|
-| frontend | Единственная точка входа (порт 8080): отдаёт встроенный UI и проксирует `/api/*`, `/r/*`, `/hello` на api | Go 1.27, `embed`, `httputil.ReverseProxy` |
-| api | REST: создание/список/изменение/удаление ссылок, 302-редирект с кэшем, публикация кликов; `GET /healthz` проверяет postgres+redis+rabbitmq (503 при отказе) | Go 1.27, `net/http` |
-| worker | Консьюмер очереди `link.clicked`: инкрементирует счётчик кликов и пишет журнал событий | Go 1.27, amqp |
-| postgres-primary | Основная БД: таблицы `links`, `link_events`; источник репликации | PostgreSQL 17 |
-| postgres-replica | Горячий standby, базовая копия через `pg_basebackup`, слот `replica_1`, роль `replicator` | PostgreSQL 17 |
-| redis | Кэш редиректов: ключи `link:<code>`, TTL 5 минут, инвалидация при update/delete | Redis 7 |
-| rabbitmq1–3 | Кластер из 3 узлов (peer discovery `classic_config`, `pause_minority`), quorum-очередь `link.clicked` | RabbitMQ 4.1 |
-
-## Сетевая сегментация и правила (этап 4)
-
-Сети: `shortlink_edge`, `shortlink_app`, `shortlink_data` (последняя — `internal: true`, без выхода в интернет). Наружу опубликованы только два порта: **8080** (frontend) и **15672** (management UI rabbitmq1 — для демонстрации состояния кластера). Действует политика по умолчанию deny: разрешены только связи ниже, всё остальное невозможно из-за отсутствия общей сети.
-
-| Откуда | Куда | Порт | Сеть |
-|---|---|---|---|
-| Пользователь | frontend | 8080 | published |
-| frontend | api | 8080 | app |
-| api | postgres-primary, postgres-replica | 5432 | data |
-| api | redis | 6379 | data |
-| api | rabbitmq1, rabbitmq2, rabbitmq3 | 5672 | data |
-| worker | postgres-primary, postgres-replica | 5432 | data |
-| worker | rabbitmq1, rabbitmq2, rabbitmq3 | 5672 | data |
-| postgres-primary | postgres-replica (replication) | 5432 | data |
-| Оператор | rabbitmq1 (management UI) | 15672 | mgmt (отдельный сегмент оператора `shortlink_mgmt`) |
-
-Что явно запрещено и почему работает:
-
-- frontend не состоит в сети `data` — из интернет-контура нельзя достучаться до БД, кэша и брокера;
-- api и worker не опубликованы наружу — извне доступен только frontend;
-- `data` — internal-сеть без egress: контур данных не ходит в интернет;
-- репликация PostgreSQL разрешена только роли `replicator` (hba-файл `deploy/pg/hba_primary.conf`).
-
-Как это демонстрируется:
-
-- `demo/netcheck.sh` — прогоняет матрицу через `docker run --network shortlink_... busybox nc`: разрешённые пути соединяются, запрещённые — нет;
-- `demo/break_legit_rule.sh` — отключает api от сети `data`: `/healthz` сразу отдаёт 503, создание ссылок падает, после возврата сети всё восстанавливается. Доказывает, что сервисы действительно ходят только по объявленным путям.
+| Компонент | Назначение |
+|---|---|
+| haproxy | Единственная точка входа: TLS, редирект с 80, ACL по IP, правила WAF, round-robin на поды frontend |
+| frontend | Отдаёт встроенный UI, проксирует `/api/*`, `/r/*`, `/healthz` на api |
+| api | REST: ссылки, вход, пользователи; `GET /healthz` проверяет postgres, redis, rabbitmq; `GET /metrics` |
+| worker | Консьюмер очереди `link.clicked` |
+| postgres | Primary и standby (streaming-репликация, слот `replica_1`). Сервис `postgres-primary` указывает на под с меткой `role=master` |
+| redis | Кэш редиректов `link:<code>` (TTL 5 мин) и сессии (TTL 8 ч) |
+| rabbitmq | Кластер из 3 узлов, quorum-очередь, `pause_minority` |
+| monitoring | Prometheus, Grafana (дашборд настраивается сам), node-, postgres-, redis-exporter |
+| logging | Fluent Bit → Graylog → OpenSearch (+ MongoDB), webhook для уведомлений |
 
 ## Быстрый старт
 
-Предусловия: Docker с docker compose plugin; Go 1.27 — опционально, только для `make test`.
+Нужны `docker`, `kind`, `kubectl`, `python3`, `openssl`; порты 80 и 443 свободны.
 
 ```bash
-docker compose up -d --build   # или: make up
+make reset                            # kind-кластер + сборка образов + деплой (~5 минут)
+deploy/k8s/logging/graylog-setup.sh   # приёмник GELF, уведомление и два правила в Graylog
 ```
 
-После старта (реплика разворачивается через `pg_basebackup`, первый запуск занимает около минуты):
+Откройте [https://localhost](https://localhost) — сертификат самоподписанный, CA лежит в `deploy/k8s/edge/tls/out/ca.pem`. Вход: `admin` / `adminadmin`. Интерфейсы наружу не опубликованы:
 
 ```bash
-# 1. API жив:
-curl localhost:8080/hello
-# hello from shortlink api
-
-# 2. Создать ссылку:
-curl -X POST localhost:8080/api/links -d '{"url":"https://hse.ru"}'
-# {"code":"k3XnqP","url":"https://hse.ru","clicks":0,...}
-
-# 3. Перейти по короткому коду (подставьте свой code):
-curl -i localhost:8080/r/k3XnqP
-# HTTP/1.1 302 Found
-# X-Cache: MISS      <- первый переход, URL взят из PostgreSQL
-curl -i localhost:8080/r/k3XnqP
-# X-Cache: HIT       <- повторный переход в течение 5 минут, URL из Redis
-
-# 4. Счётчик кликов растёт (worker обновляет асинхронно, с задержкой в пару секунд):
-curl localhost:8080/api/links
+deploy/k8s/ui.sh grafana     # http://localhost:3000  (вход без пароля, admin)
+deploy/k8s/ui.sh graylog     # http://localhost:9000  (admin / admin), Alerts & Events
+deploy/k8s/ui.sh prometheus
+deploy/k8s/ui.sh rabbitmq    # management UI (app / app)
 ```
 
-UI: http://localhost:8080. Management UI RabbitMQ: http://localhost:15672 (логин/пароль `app`/`app`).
+Что делает `deploy/k8s/up.sh`: создаёт kind-кластер (одна нода, наружу только 80 и 443), поднимает `vm.max_map_count` для OpenSearch, собирает три образа `shortlink/{api,frontend,worker}:local` и загружает их в kind, создаёт ConfigMap `pg-initdb` из `migrations/` и `haproxy-config` из `deploy/k8s/edge/`, выпускает сертификат в Secret `shortlink-tls`, применяет `kubectl apply -k` для `app`, `edge`, `monitoring`, `logging` и ждёт готовности. Повторный запуск обновляет только изменившееся (конфиг HAProxy — по контрольной сумме, образы — по аннотации `checksum/image`).
 
-Остальные команды: `make up / down / reset / test / demo`.
+Остальное: `make up / down / reset / test`. Если менялись правила Graylog или уведомление — повторить `graylog-setup.sh`.
 
 ## Демо-сценарии
 
-Скрипты в `demo/` — воспроизводимые доказательства требований этапов:
+Все скрипты в `demo/` печатают список проверок и итог.
 
-| Скрипт | Что делает | Что доказывает |
+| Этап | Скрипт | Что доказывает |
 |---|---|---|
-| `run.sh` | Сборка, запуск и smoke-проверка стенда | Стенд поднимается и работает целиком |
-| `netcheck.sh` | Проверка разрешённых и запрещённых сетевых путей (`busybox nc`) | Этап 4: сегментация реальна, запрещённые пути недоступны |
-| `break_legit_rule.sh` | Отключение api от сети `data` → 503 на `/healthz`, создание ссылок падает → возврат | Этап 4: сервисы зависят только от объявленных связей |
-| `db_failover.sh` | Stop primary → promote реплики → перезапуск api/worker на реплику | Этап 5: переживаем отказ БД |
-| `broker_failover.sh` | Stop одного узла RabbitMQ, поток кликов живёт | Этап 5: кластер и quorum-очередь переживают отказ узла |
-| `backup_restore.sh` | `pg_dump` → `DROP TABLE` → восстановление из дампа | Этап 5: бэкап реально восстанавливается |
+| 2–3 | `run.sh` | Деплой, `/hello`, CRUD в PostgreSQL, кэш Redis (`X-Cache: MISS` → `HIT`), очередь и worker |
+| 4 | `netcheck.sh` | Матрица NetworkPolicy: разрешённые пути проходят, запрещённые — нет; наружу только 80 и 443 |
+| 4 | `break_legit_rule.sh` | Без правила app → данные `/healthz` отдаёт 503; возврат правила восстанавливает сервис |
+| 5 | `db_failover.sh` | Fencing и потеря master, promote standby, RTO в секундах, возврат старого узла как standby |
+| 5 | `broker_failover.sh` | Отказ узла RabbitMQ не прерывает поток событий |
+| 5 | `backup_restore.sh` | `pg_dump` → `DROP TABLE` → восстановление |
+| 6 | `load_test.sh` | 10 подов k6 × 20 VU; RPS, p95, распределение по подам frontend |
+| 7 | `rbac_acl_tls.sh` | Роли, ACL по IP (403), TLS и редирект с http |
+| 8 | `waf_test.sh` | Для каждого правила WAF — блокирующий и пропускающий запрос |
+| 9–10 | `monitoring.sh` | Цели Prometheus, метрики приложения, журналы 7 компонентов в Graylog, алерт и предупреждение |
 
-## Отказоустойчивость
+## Сегментация сети (этап 4)
 
-Кратко: PostgreSQL primary/replica с асинхронной streaming-репликацией (ручной promote при отказе), кластер RabbitMQ из 3 узлов с quorum-очередью и `pause_minority`, ежедневные `pg_dump` с проверяемым восстановлением. Подробности, сценарии переключения и обоснование параметров RPO/RTO/SLO — в [docs/reliability.md](docs/reliability.md).
+Сегменты — метки `tier`: `edge` (frontend), `app` (api, worker), `data` (postgres, redis, rabbitmq). Политика `default-deny` закрывает всё; разрешают только правила в `deploy/k8s/app/netpol.yaml` и `deploy/k8s/edge/haproxy.yaml`:
+
+| Откуда | Куда | Порт |
+|---|---|---|
+| HAProxy | frontend | 8080 |
+| frontend | api | 8080 |
+| api, worker | postgres, redis, rabbitmq | 5432, 6379, 5672 |
+| postgres (standby) | postgres (master) | 5432 — репликация |
+| rabbitmq | rabbitmq | все — обмен внутри кластера |
+| monitoring | все поды | метрики |
+| тестовые клиенты (`app=client`) | HAProxy, frontend | 8443, 8080 |
+| все | kube-dns | 53 |
+
+Репликация разрешена только роли `replicator` (`pg-hba.conf`), наружу из кластера не ходит ничего.
+
+## Безопасность (этапы 7–8)
+
+- **RBAC:** роли `admin` и `user`. Пароли — bcrypt, сессия — случайный токен в Redis, cookie `HttpOnly; Secure; SameSite=Lax`. User видит и меняет только свои ссылки, управление пользователями — только admin, анониму доступны `/r/` и `/healthz`. Защита от CSRF: проверка `Origin` и JSON-тело у изменяющих запросов.
+- **ACL:** список адресов `deploy/k8s/edge/blacklist.lst` → 403.
+- **TLS:** терминируется на HAProxy, порт 80 перенаправляет на https. Отзыв и замена — [docs/tls.md](docs/tls.md).
+- **WAF:** лимит 10 запросов в минуту на адрес, сигнатуры сканеров и инъекций, разрешённые методы. Правила и процедура проверки — [docs/waf.md](docs/waf.md).
+- **Мониторинг ИБ:** Graylog считает события в журналах за 5 минут: `ERROR` в api/worker — сбой (уведомление-алерт), больше 5 ответов 403/429 от HAProxy — предупреждение.
+
+Пароли и ключи лежат в манифестах открыто: стенд локальный и учебный. В проде — External Secrets или Vault, несколько узлов, mTLS между сервисами и автоматический failover. Подробно о надёжности и её параметрах — [docs/reliability.md](docs/reliability.md).
 
 ## Структура репозитория
 
 ```
-project/
-├── cmd/
-│   ├── frontend/           # точка входа frontend (UI + прокси, порт 8080)
-│   ├── api/                # точка входа api (REST, редиректы, healthz)
-│   └── worker/             # точка входа worker (консьюмер link.clicked)
-├── internal/
-│   ├── api/                # HTTP-обработчики и маршруты API
-│   ├── links/              # бизнес-логика ссылок + тесты
-│   ├── store/              # хранилище PostgreSQL
-│   ├── cache/              # кэш редиректов в Redis
-│   ├── events/             # публикация/консьюм RabbitMQ
-│   ├── config/             # чтение переменных окружения
-│   └── web/                # встроенный UI (embed)
-├── deploy/
-│   ├── pg/                 # репликация: hba_primary.conf, 01_replication.sql, replica-entrypoint.sh
-│   └── rabbitmq/           # конфигурация кластера RabbitMQ
-├── migrations/             # 001_init.sql — схема БД (links, link_events)
-├── demo/                   # демо-скрипты этапов 4–5
-├── docs/                   # reliability.md — отказоустойчивость (этап 5)
-├── docker-compose.yml      # сервисы, сети edge/app/data, тома
-├── Dockerfile              # идемпотентная сборка трёх сервисов через build-arg SERVICE
-├── Makefile                # up / down / reset / test / demo
-└── go.mod, go.sum          # один модуль github.com/devAL3X/shortlink
+cmd/{api,frontend,worker}/    точки входа сервисов
+internal/
+  api/      HTTP-обработчики, маршруты, CSRF-проверка
+  auth/     пользователи, сессии, проверка ролей
+  links/    бизнес-логика ссылок
+  store/    PostgreSQL
+  cache/    Redis
+  events/   RabbitMQ
+  metrics/  метрики Prometheus
+  web/      встроенный UI
+migrations/                   схема БД: links, link_events, роль репликации, users
+deploy/k8s/
+  up.sh, ui.sh, kind-config.yaml
+  app/         сервисы приложения, данные, Secret, ConfigMap, NetworkPolicy
+  edge/        HAProxy: конфиг, ACL, сигнатуры WAF, выпуск сертификата
+  monitoring/  Prometheus, экспортеры, Grafana (генерируется build_grafana.py)
+  logging/     Graylog, OpenSearch, MongoDB, Fluent Bit, graylog-setup.sh
+  k6/          нагрузочный скрипт и Job
+demo/                         демо-скрипты этапов
+docs/                         tls.md, waf.md, reliability.md
+Dockerfile                    три сервиса через build-arg SERVICE
 ```
 
-## Соответствие этапам курса
+## Соответствие этапам
 
-| Этап | Требование | Где в проекте |
-|---|---|---|
-| 1 | Каркас проекта: один Go-модуль, контейнеризация | `go.mod` (github.com/devAL3X/shortlink), `Dockerfile` (build-arg `SERVICE`) |
-| 2 | REST-сервис с базой данных | `cmd/api`, `internal/api`, `internal/store`, `migrations/001_init.sql`; заглушка `GET /hello` |
-| 3 | Кэширование и асинхронная обработка | `internal/cache` (Redis, `link:<code>`, TTL 5 мин), `internal/events` + `cmd/worker` (RabbitMQ, `link.clicked`) |
-| 4 | Сегментация сети, политика запрещённого по умолчанию | `docker-compose.yml` (сети `shortlink_edge`/`shortlink_app`/`shortlink_data`), `deploy/pg/hba_primary.conf`, `demo/netcheck.sh`, `demo/break_legit_rule.sh` |
-| 5 | Отказоустойчивость и резервное копирование | Репликация PostgreSQL (`deploy/pg/`), кластер RabbitMQ, `demo/db_failover.sh`, `demo/broker_failover.sh`, `demo/backup_restore.sh`, [docs/reliability.md](docs/reliability.md) |
+| Этап | Где в проекте |
+|---|---|
+| 1. Каркас, контейнеризация | один модуль, `Dockerfile`, непривилегированный пользователь |
+| 2. REST + база данных | `cmd/api`, `internal/api`, `internal/store`, `migrations/` |
+| 3. Кэш и асинхронная обработка | `internal/cache`, `internal/events`, `cmd/worker` |
+| 4. Сегментация сети | `deploy/k8s/app/netpol.yaml`, `demo/netcheck.sh` |
+| 5. Отказоустойчивость, бэкапы | репликация PostgreSQL, кластер RabbitMQ, `demo/db_failover.sh`, `demo/broker_failover.sh`, `demo/backup_restore.sh` |
+| 6. Балансировка, нагрузка | HAProxy, frontend ×2, api ×2, `deploy/k8s/k6/`, `demo/load_test.sh` |
+| 7. RBAC, ACL, TLS | `internal/auth`, `blacklist.lst`, `deploy/k8s/edge/tls/`, `demo/rbac_acl_tls.sh` |
+| 8. WAF | `deploy/k8s/edge/haproxy.cfg`, `demo/waf_test.sh` |
+| 9. Prometheus + Grafana | `internal/metrics`, `deploy/k8s/monitoring/` |
+| 10. Мониторинг ИБ | `deploy/k8s/logging/`, `demo/monitoring.sh` |
