@@ -243,8 +243,9 @@ async function loadHealth() {
 
 loadMe();
 loadHealth();
-setInterval(() => { if (me) loadLinks(); }, 4000);
-setInterval(loadHealth, 5000);
+// анонимная страница опрашивает только здоровье и редко: WAF пропускает 10 запросов в минуту с адреса
+setInterval(() => { if (me) loadLinks(); }, 5000);
+setInterval(loadHealth, 10000);
 </script>
 </body>
 </html>

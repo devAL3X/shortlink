@@ -163,6 +163,9 @@ func (s *Service) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if u, err := s.Authenticate(r.Context(), r); err == nil {
 			r = r.WithContext(WithUser(r.Context(), u))
+			// HAProxy снимает лимит WAF с адреса только по этому заголовку: его ставит
+			// сервер после проверки сессии, подделать cookie в запросе недостаточно
+			w.Header().Set("X-Session", "valid")
 		}
 		next.ServeHTTP(w, r)
 	})

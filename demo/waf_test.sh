@@ -8,8 +8,8 @@ C=$(mktemp); expect_ok "вход admin (адрес ноутбука не реж�
 step "Правило 1: не более 10 запросов в минуту с одного адреса"
 in_pod app=client curlimages/curl sh -c '
   for i in $(seq 1 13); do curl -sk -o /dev/null -w "%{http_code} " https://haproxy:8443/hello; done; echo
-  echo "подделка cookie сессии без входа не снимает лимит:"
-  curl -sk -o /dev/null -w "%{http_code}\n" -H "Cookie: session=fake" https://haproxy:8443/hello' | sed 's/^/   /'
+  echo "поддельная cookie: строгий лимит обходит, но доступ не даёт:"
+  curl -sk -o /dev/null -w "%{http_code}\n" -H "Cookie: session=fake" https://haproxy:8443/api/me' | sed 's/^/   /'
 expect_status 200 "вошедший адрес (cookie выдана сервером) не режется" "$BASE/api/me" -b "$C"
 
 step "Правило 2: сигнатуры сканеров и инъекций"
