@@ -14,7 +14,14 @@ for s in api frontend worker; do
   echo "сборка shortlink/$s"; docker build -q --build-arg SERVICE=$s -t "shortlink/$s:local" . >/dev/null
 done
 echo "сборка shortlink/coraza"; docker build -q -t shortlink/coraza:local deploy/k8s/edge/coraza >/dev/null
-kind load docker-image shortlink/{api,frontend,worker,coraza}:local --name "$NAME" >/dev/null
+# образы стенд берёт из кэша docker ноутбука, а не тянет с Docker Hub: узел kind
+# качает 20 образов по медленной сети больше 10 минут, из кэша это около минуты
+# (четыре потока: большие образы Graylog и OpenSearch грузятся параллельно)
+grep -rhoE 'image: *\S+' deploy/k8s --include='*.yaml' | awk '{print $2}' | sort -u \
+  | { cat; echo shortlink/{api,frontend,worker,coraza}:local; } \
+  | xargs -P 4 -I{} sh -c 'docker image inspect {} >/dev/null 2>&1 || docker pull -q {} >/dev/null;
+      docker save {} | docker exec --privileged -i '"$NAME"'-control-plane \
+        ctr --namespace=k8s.io images import --digests --snapshotter=overlayfs - >/dev/null'
 
 kubectl apply -f deploy/k8s/app/namespace.yaml
 # конфиги, которые удобнее держать обычными файлами (SQL-схема, конфиг HAProxy)
