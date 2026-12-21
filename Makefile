@@ -1,18 +1,13 @@
-.PHONY: up down reset test demo
+.PHONY: up down reset test
 
-up:
-	docker compose up -d --build
+up:        # поднять стенд в kind
+	deploy/k8s/up.sh
 
 down:
-	docker compose down
+	kind delete cluster --name shortlink
 
-reset:
-	docker compose down -v
-	docker compose up -d --build
+reset: down up
 
 test:
 	go vet ./...
 	go test ./...
-
-demo:
-	./demo/run.sh

@@ -1,0 +1,44 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: shortlink-config
+data:
+  # primary и standby используют один файл: standby после promote сам становится primary
+  pg-hba.conf: |
+    local   all          all                                     trust
+    host    replication  replicator  all                         scram-sha-256
+    host    all          all         all                         scram-sha-256
+
+  # Init-контейнер StatefulSet postgres. Роль пода определяет сервис postgres-primary:
+  # он указывает на текущего master. Если это не мы и данных ещё нет — снимаем базовую
+  # копию с master и становимся standby. Первый запуск кластера: pod 0 — master.
+  pg-init.sh: |
+    #!/bin/sh
+    set -eu
+    [ -f "$PGDATA/PG_VERSION" ] && exit 0
+    PRIMARY_IPS=$(getent hosts postgres-primary | awk '{print $1}' || true)
+    case " $PRIMARY_IPS " in
+      *" $POD_IP "*) exit 0 ;;   # master — это мы, initdb сделает сам образ postgres
+    esac
+    if [ -z "$PRIMARY_IPS" ] && [ "$POD_NAME" = postgres-0 ]; then exit 0; fi
+    until PRIMARY_IPS=$(getent hosts postgres-primary | awk '{print $1}') && [ -n "$PRIMARY_IPS" ]; do
+      echo "жду master"; sleep 2
+    done
+    export PGPASSWORD=$REPL_PASSWORD
+    # слот мог остаться от прежнего standby — удаляем, pg_basebackup создаст заново
+    psql -h postgres-primary -U replicator -d postgres -qtc \
+      "select pg_drop_slot('replica_1') from pg_slots where slot_name = 'replica_1'" || true
+    pg_basebackup -h postgres-primary -U replicator -D "$PGDATA" -Fp -Xs -R -C -S replica_1
+    echo "primary_conninfo = 'host=postgres-primary port=5432 user=replicator password=$REPL_PASSWORD'" \
+      >> "$PGDATA/postgresql.auto.conf"
+
+  rabbitmq.conf: |
+    cluster_formation.peer_discovery_backend = classic_config
+    cluster_formation.classic_config.nodes.1 = rabbit@rabbitmq-0.rabbitmq.shortlink.svc.cluster.local
+    cluster_formation.classic_config.nodes.2 = rabbit@rabbitmq-1.rabbitmq.shortlink.svc.cluster.local
+    cluster_formation.classic_config.nodes.3 = rabbit@rabbitmq-2.rabbitmq.shortlink.svc.cluster.local
+    cluster_partition_handling = pause_minority
+    loopback_users = none
+
+  enabled_plugins: |
+    [rabbitmq_management, rabbitmq_prometheus].

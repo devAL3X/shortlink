@@ -12,7 +12,7 @@ type fakeStore struct {
 	calls []string
 }
 
-func (f *fakeStore) Create(_ context.Context, url string) (Link, error) {
+func (f *fakeStore) Create(_ context.Context, url string, _ int64) (Link, error) {
 	l := Link{Code: NewCode(6), URL: url, CreatedAt: time.Now()}
 	f.links[l.Code] = l
 	f.calls = append(f.calls, "create")
@@ -27,8 +27,8 @@ func (f *fakeStore) Get(_ context.Context, code string) (Link, error) {
 	return Link{}, ErrNotFound
 }
 
-func (f *fakeStore) List(_ context.Context) ([]Link, error) { return nil, nil }
-func (f *fakeStore) UpdateURL(_ context.Context, code, url string) error {
+func (f *fakeStore) List(_ context.Context, _ int64) ([]Link, error) { return nil, nil }
+func (f *fakeStore) UpdateURL(_ context.Context, code, url string, _ int64) error {
 	l, ok := f.links[code]
 	if !ok {
 		return ErrNotFound
@@ -38,7 +38,7 @@ func (f *fakeStore) UpdateURL(_ context.Context, code, url string) error {
 	return nil
 }
 
-func (f *fakeStore) Delete(_ context.Context, code string) error {
+func (f *fakeStore) Delete(_ context.Context, code string, _ int64) error {
 	if _, ok := f.links[code]; !ok {
 		return ErrNotFound
 	}
@@ -46,13 +46,11 @@ func (f *fakeStore) Delete(_ context.Context, code string) error {
 	return nil
 }
 
-func (f *fakeStore) RecordClick(_ context.Context, _ string) error { return nil }
-
 type fakeCache struct {
-	data  map[string]string
-	hits  int
-	sets  int
-	dels  int
+	data map[string]string
+	hits int
+	sets int
+	dels int
 }
 
 func (f *fakeCache) Get(_ context.Context, code string) (string, error) {
@@ -91,7 +89,7 @@ func newTestService() (*Service, *fakeStore, *fakeCache, *fakePub) {
 
 func TestResolveCacheMissFillsCacheAndPublishes(t *testing.T) {
 	svc, _, ca, pu := newTestService()
-	l, err := svc.Create(context.Background(), "https://hse.ru")
+	l, err := svc.Store.Create(context.Background(), "https://hse.ru", 0)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -116,7 +114,7 @@ func TestResolveCacheMissFillsCacheAndPublishes(t *testing.T) {
 
 func TestResolveCacheHitSkipsStore(t *testing.T) {
 	svc, st, ca, pu := newTestService()
-	l, _ := svc.Create(context.Background(), "https://hse.ru")
+	l, _ := svc.Store.Create(context.Background(), "https://hse.ru", 0)
 	_, _, _ = svc.Resolve(context.Background(), l.Code) // прогрев кэша
 
 	warmupCalls := len(st.calls)
@@ -143,10 +141,10 @@ func TestResolveCacheHitSkipsStore(t *testing.T) {
 
 func TestDeleteRemovesFromCache(t *testing.T) {
 	svc, _, ca, _ := newTestService()
-	l, _ := svc.Create(context.Background(), "https://hse.ru")
+	l, _ := svc.Store.Create(context.Background(), "https://hse.ru", 0)
 	_, _, _ = svc.Resolve(context.Background(), l.Code)
 
-	if err := svc.Delete(context.Background(), l.Code); err != nil {
+	if err := svc.Delete(context.Background(), l.Code, 0); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
 	if ca.dels != 1 {
@@ -159,10 +157,10 @@ func TestDeleteRemovesFromCache(t *testing.T) {
 
 func TestUpdateInvalidatesCache(t *testing.T) {
 	svc, _, ca, _ := newTestService()
-	l, _ := svc.Create(context.Background(), "https://old.example")
+	l, _ := svc.Store.Create(context.Background(), "https://old.example", 0)
 	_, _, _ = svc.Resolve(context.Background(), l.Code)
 
-	if err := svc.Update(context.Background(), l.Code, "https://new.example"); err != nil {
+	if err := svc.Update(context.Background(), l.Code, "https://new.example", 0); err != nil {
 		t.Fatalf("update: %v", err)
 	}
 	if ca.dels != 1 {

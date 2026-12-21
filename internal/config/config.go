@@ -1,4 +1,3 @@
-// Package config — чтение настроек из окружения.
 package config
 
 import (
@@ -6,19 +5,19 @@ import (
 	"strings"
 )
 
-// Env возвращает значение переменной окружения или значение по умолчанию.
-func Env(key, def string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
+// Env возвращает обязательную переменную окружения: без неё сервис не запускается.
+func Env(key string) string {
+	v := os.Getenv(key)
+	if v == "" {
+		panic("env " + key + " is required")
 	}
-	return def
+	return v
 }
 
-// EnvList возвращает переменную окружения как список (разделитель — запятая).
-func EnvList(key, def string) []string {
-	raw := Env(key, def)
+// EnvList — переменная со списком значений через запятую.
+func EnvList(key string) []string {
 	out := []string{}
-	for _, part := range strings.Split(raw, ",") {
+	for _, part := range strings.Split(Env(key), ",") {
 		if p := strings.TrimSpace(part); p != "" {
 			out = append(out, p)
 		}

@@ -53,7 +53,6 @@
   .health { font-family: ui-monospace, monospace; font-size: 13px; }
   .health .ok  { color: var(--ok); }
   .health .bad { color: var(--err); }
-  .cachebox { margin-top: 12px; font-family: ui-monospace, monospace; font-size: 13px; color: var(--muted); }
   h2 { font-size: 17px; margin: 0 0 4px; }
   label { display:block; color: var(--muted); font-size: 13px; margin-bottom: 6px;}
 </style>
@@ -64,6 +63,23 @@
   <div class="sub">микросервисный сокращатель ссылок · PostgreSQL · Redis · RabbitMQ</div>
 </header>
 <main>
+  <section class="card" id="login-card" hidden>
+    <h2>Вход</h2>
+    <div class="sub" style="margin-bottom:8px">Анонимно доступны только переходы по коротким ссылкам.</div>
+    <form id="login-form" class="row">
+      <input id="login" placeholder="логин" autocomplete="username" required>
+      <input id="password" type="password" placeholder="пароль" autocomplete="current-password" required>
+      <button>Войти</button>
+    </form>
+    <div class="sub" id="login-error" style="color:var(--err);margin-top:8px"></div>
+  </section>
+
+  <section id="app" hidden>
+  <section class="card" style="display:flex;justify-content:space-between;align-items:center">
+    <div>Вы вошли как <b id="who"></b> <span class="pill hit" id="role"></span></div>
+    <button class="ghost" id="logout">Выйти</button>
+  </section>
+
   <section class="card">
     <label for="url">Длинный URL — сократим и посчитаем переходы</label>
     <div class="row">
@@ -71,16 +87,31 @@
       <button id="create">Сократить</button>
     </div>
     <div id="result"></div>
-    <div class="cachebox" id="redirectinfo">Проверка редиректа: нажмите на короткую ссылку — здесь появятся код ответа и заголовок X-Cache.</div>
   </section>
 
   <section class="card">
     <h2>Ссылки и статистика</h2>
     <div class="sub" style="margin-bottom:8px">Клики считаются асинхронно: API публикует событие в RabbitMQ, worker пишет в PostgreSQL.</div>
     <table>
-      <thead><tr><th>Код</th><th>Целевой URL</th><th>Клики</th><th>Создана</th><th></th></tr></thead>
+      <thead><tr><th>Код</th><th>Целевой URL</th><th>Клики</th><th>Создана</th><th id="owner-th" hidden>Владелец</th><th></th></tr>
       <tbody id="links"></tbody>
     </table>
+  </section>
+
+  <section class="card" id="admin-card" hidden>
+    <h2>Пользователи и роли <span class="muted">(только admin)</span></h2>
+    <form id="user-form" class="row" style="margin-top:8px">
+      <input id="new-login" placeholder="логин" required>
+      <input id="new-password" type="password" placeholder="пароль (от 8 символов)" required>
+      <select id="new-role" style="background:#0d1117;color:var(--text);border:1px solid var(--border);border-radius:8px;padding:0 10px"><option value="user">user</option><option value="admin">admin</option></select>
+      <button>Создать</button>
+    </form>
+    <div class="sub" id="user-error" style="color:var(--err);margin-top:6px"></div>
+    <table>
+      <thead><tr><th>Логин</th><th>Роль</th><th></th></tr>
+      <tbody id="users"></tbody>
+    </table>
+  </section>
   </section>
 
   <section class="card">
@@ -91,32 +122,54 @@
 <script>
 const $ = s => document.querySelector(s);
 const fmt = t => new Date(t).toLocaleString('ru-RU');
-
-// если страница открыта как http://user:pass@host, браузер не кладёт эти
-// креды в auth-кэш для fetch-подзапросов — прикладываем Authorization сами
-const urlAuth = location.username
-  ? 'Basic ' + btoa(decodeURIComponent(location.username) + ':' + decodeURIComponent(location.password))
-  : null;
-if (urlAuth) history.replaceState(null, '', location.pathname); // убрать пароль из адресной строки
+let me = null;
 
 async function api(path, opts = {}) {
-  if (urlAuth) {
-    opts.headers = Object.assign({}, opts.headers, {Authorization: urlAuth});
+  if (opts.body) opts.headers = Object.assign({}, opts.headers, {'Content-Type': 'application/json'});
+  const r = await fetch(path, opts);
+  if (!r.ok && r.status !== 404) {
+    const t = await r.text();
+    let msg = t; try { msg = JSON.parse(t).error || t; } catch {}
+    throw Object.assign(new Error(msg), {status: r.status});
   }
-  // абсолютный URL от origin: на страницах, открытых как http://user:pass@host/,
-  // относительный fetch запрещён спекой (URL includes credentials) и падает с TypeError
-  const r = await fetch(new URL(path, location.origin), opts);
-  if (!r.ok && r.status !== 404) throw new Error(`${r.status} ${await r.text()}`);
   return r;
 }
 
+// экранирование пользовательских данных при выводе (защита от XSS)
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+
+function showLogin() {
+  me = null;
+  $('#login-card').hidden = false; $('#app').hidden = true;
+  $('#links').innerHTML = ''; $('#users').innerHTML = '';
+}
+
+// сеанс хранится в HttpOnly-cookie — сервер говорит, кто мы, через /api/me
+async function loadMe() {
+  try { me = await (await api('/api/me')).json(); }
+  catch (e) { showLogin(); return; }
+  $('#login-card').hidden = true; $('#app').hidden = false;
+  $('#who').textContent = me.login; $('#role').textContent = me.role;
+  const admin = me.role === 'admin';
+  $('#admin-card').hidden = !admin; $('#owner-th').hidden = !admin;
+  loadLinks(); if (admin) loadUsers();
+}
+
+$('#login-form').onsubmit = async e => {
+  e.preventDefault();
+  $('#login-error').textContent = '';
+  try {
+    await api('/api/login', {method: 'POST', body: JSON.stringify({login: $('#login').value.trim(), password: $('#password').value})});
+    $('#password').value = '';
+    loadMe();
+  } catch (err) { $('#login-error').textContent = err.status === 401 ? 'Неверный логин или пароль' : 'Ошибка входа: ' + err.message; }
+};
+
+$('#logout').onclick = async () => { await api('/api/logout', {method: 'POST'}); showLogin(); };
+
 $('#create').onclick = async () => {
   const url = $('#url').value.trim();
-  const r = await api('/api/links', {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({url}),
-  });
+  const r = await api('/api/links', {method: 'POST', body: JSON.stringify({url})});
   if (!r.ok) { $('#result').style.display = 'block'; $('#result').innerHTML = '<span class="muted">Ошибка: проверьте URL (нужен абсолютный http/https)</span>'; return; }
   const l = await r.json();
   const short = `${location.origin}/r/${l.code}`;
@@ -127,56 +180,56 @@ $('#create').onclick = async () => {
 };
 
 async function loadLinks() {
-  const r = await api('/api/links');
-  const links = await r.json();
+  const links = await (await api('/api/links')).json();
   $('#links').innerHTML = (links || []).map(l => `
     <tr>
       <td><a class="code" href="/r/${l.code}" target="_blank">${l.code}</a></td>
-      <td class="url">${l.url}</td>
+      <td class="url">${esc(l.url)}</td>
       <td>${l.clicks}</td>
       <td class="muted">${fmt(l.created_at)}</td>
+      ${me.role === 'admin' ? `<td class="muted">${esc(l.owner || '—')}</td>` : ''}
       <td><button class="danger" onclick="del('${l.code}')">удалить</button></td>
-    </tr>`).join('') || '<tr><td colspan="5" class="muted">пока пусто</td></tr>';
+    </tr>`).join('') || '<tr><td colspan="6" class="muted">пока пусто</td></tr>';
 }
 
-window.del = async code => {
-  await api('/api/links/' + code, {method: 'DELETE'});
-  loadLinks();
-};
+window.del = async code => { await api('/api/links/' + code, {method: 'DELETE'}); loadLinks(); };
 
-// показывает, откуда взят URL: HIT — из Redis, MISS — из PostgreSQL (через /resolve)
-document.addEventListener('click', async e => {
-  const a = e.target.closest('a[href^="/r/"]');
-  if (!a) return;
+async function loadUsers() {
+  const users = await (await api('/api/users')).json();
+  $('#users').innerHTML = users.map(u => `
+    <tr>
+      <td>${esc(u.login)}</td>
+      <td><span class="pill ${u.role === 'admin' ? 'hit' : 'miss'}">${u.role}</span></td>
+      <td>${u.login === me.login ? '' : `<button class="danger" onclick="setRole('${u.login}', '${u.role === 'admin' ? 'user' : 'admin'}')">сделать ${u.role === 'admin' ? 'user' : 'admin'}</button>`}</td>
+    </tr>`).join('');
+}
+
+window.setRole = async (login, role) => { await api('/api/users/' + login, {method: 'PATCH', body: JSON.stringify({role})}); loadUsers(); };
+
+$('#user-form').onsubmit = async e => {
   e.preventDefault();
-  const code = a.pathname.split('/').pop();
-  const r = await api('/api/links/' + code + '/resolve');
-  const j = await r.json();
-  $('#redirectinfo').innerHTML =
-    `GET /r/${j.code} → 302 Found · источник: <span class="pill ${j.cache.toLowerCase()}">${j.cache === 'HIT' ? 'HIT (Redis)' : 'MISS (PostgreSQL)'}</span> · Location: ${j.target}`;
-  loadLinks();
-  setTimeout(loadLinks, 1200); // worker успевает посчитать клик
-});
+  $('#user-error').textContent = '';
+  try {
+    await api('/api/users', {method: 'POST', body: JSON.stringify({login: $('#new-login').value.trim(), password: $('#new-password').value, role: $('#new-role').value})});
+    $('#new-login').value = ''; $('#new-password').value = '';
+    loadUsers();
+  } catch (err) { $('#user-error').textContent = err.message; }
+};
 
 async function loadHealth() {
   try {
-    const r = await api('/healthz');
-    const j = await r.json();
+    const j = await (await api('/healthz')).json();
     $('#health').innerHTML = Object.entries(j.status)
       .map(([k, v]) => `<div>${k}: <span class="${v.ok ? 'ok' : 'bad'}">${v.ok ? 'ok' : 'FAIL ' + v.error}</span></div>`)
       .join('');
-  } catch (e) {
-    const msg = String(e.message).startsWith('401')
-      ? 'нужен вход: подтвердите диалог авторизации браузера'
-      : 'API недоступен';
-    $('#health').innerHTML = `<span class="bad">${msg}</span>`;
-  }
+  } catch { $('#health').innerHTML = '<span class="bad">API недоступен</span>'; }
 }
 
-loadLinks();
+loadMe();
 loadHealth();
-setInterval(loadLinks, 4000);
-setInterval(loadHealth, 5000);
+// анонимная страница опрашивает только здоровье и редко: WAF пропускает 10 запросов в минуту с адреса
+setInterval(() => { if (me) loadLinks(); }, 5000);
+setInterval(loadHealth, 10000);
 </script>
 </body>
 </html>

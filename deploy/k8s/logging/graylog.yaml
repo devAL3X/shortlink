@@ -1,0 +1,62 @@
+# Graylog (этап 10): приём логов (GELF TCP 12201), поиск, корреляция и события ИБ.
+# Вход, уведомление и два правила (alert, warning) создаёт graylog-setup.sh через REST API.
+# Пароль пользователя admin/admin — sha256 в GRAYLOG_ROOT_PASSWORD_SHA2.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: graylog
+spec:
+  replicas: 1
+  strategy: {type: Recreate}   # два экземпляра спорят за роль лидера, на котором работают правила событий
+  selector:
+    matchLabels: {app: graylog}
+  template:
+    metadata:
+      labels: {app: graylog}
+    spec:
+      containers:
+        - name: graylog
+          image: graylog/graylog:6.2.0
+          env:
+            - {name: GRAYLOG_PASSWORD_SECRET, value: shortlink-graylog-secret-for-signing-sessions}
+            - {name: GRAYLOG_ROOT_PASSWORD_SHA2, value: 8c6976e5b5410415bde908bd4dee15dfb167a9c873fc4bb8a81f6f2ab448a918}
+            - {name: GRAYLOG_HTTP_EXTERNAL_URI, value: "http://127.0.0.1:9000/"}
+            - {name: GRAYLOG_ELASTICSEARCH_HOSTS, value: "http://opensearch:9200"}
+            - {name: GRAYLOG_MONGODB_URI, value: "mongodb://mongodb:27017/graylog"}
+          ports: [{containerPort: 9000}, {containerPort: 12201}]
+          readinessProbe: {httpGet: {path: /api, port: 9000}, periodSeconds: 10, timeoutSeconds: 5}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: graylog
+spec:
+  selector: {app: graylog}
+  ports: [{name: http, port: 9000}, {name: gelf, port: 12201}]
+---
+# Получатель уведомлений: печатает всё, что в него присылают (kubectl logs deploy/webhook)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: webhook
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: webhook}
+  template:
+    metadata:
+      labels: {app: webhook}
+    spec:
+      containers:
+        - name: webhook
+          image: mendhak/http-https-echo:34
+          env: [{name: HTTP_PORT, value: "8080"}]
+          ports: [{containerPort: 8080}]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: webhook
+spec:
+  selector: {app: webhook}
+  ports: [{port: 8080}]

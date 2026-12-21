@@ -1,0 +1,26 @@
+# Нагрузочное тестирование (этап 6): 10 подов k6 по 20 VU — 1000 параллельных
+# пользователей. Запускается скриптом demo/load_test.sh (он подставляет код ссылки).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: k6
+  namespace: shortlink
+spec:
+  parallelism: 10
+  completions: 10
+  backoffLimit: 0
+  template:
+    metadata:
+      labels: {app: client}   # сеть генераторов разрешает NetworkPolicy allow-clients
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: k6
+          image: grafana/k6:0.57.0
+          args: [run, /load.js, --quiet]
+          env: [{name: CODE, value: CODE_PLACEHOLDER}]
+          volumeMounts: [{name: script, mountPath: /load.js, subPath: load.js}]
+          resources: {limits: {cpu: 500m, memory: 256Mi}}   # генераторы не должны отбирать CPU у приложения
+      volumes:
+        - name: script
+          configMap: {name: k6-script}

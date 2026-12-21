@@ -11,8 +11,8 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/app ./cmd/${SERVIC
 
 FROM alpine:3.22
 
-RUN adduser -D -u 10001 app
-USER app
+# числовой uid нужен для runAsNonRoot в k8s
+USER 10001
 WORKDIR /app
 COPY --from=builder /out/app /app/app
 

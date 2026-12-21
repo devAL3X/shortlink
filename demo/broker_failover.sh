@@ -1,45 +1,37 @@
 #!/usr/bin/env bash
-# Этап 5: отказоустойчивость брокера сообщений — остановка узла кластера
-# RabbitMQ, quorum-очередь и переподключение клиентов, поток кликов живёт.
+# Этап 5: отказоустойчивость брокера. Очередь link.clicked — quorum на 3 узлах:
+# при потере одного узла публикация и потребление продолжаются.
 source demo/lib.sh
 
-clicks_of() { # код -> счётчик кликов из API
-    curl -s localhost:8080/api/links | sed -n "s/.*\"code\":\"$1\"[^}]*\"clicks\":\([0-9]*\).*/\1/p"
-}
+cluster() { k exec rabbitmq-0 -- rabbitmqctl cluster_status 2>/dev/null | sed -n '/Running Nodes/,/Versions/p' | grep -c 'rabbit@rabbitmq-[0-9]'; }
+members() { k exec rabbitmq-0 -- rabbitmqctl list_queues name members 2>/dev/null | tail -1 | grep -o 'rabbitmq-[0-9]' | sort | tr '\n' ' '; }
+clicks() { curl -sk -o /dev/null "$BASE/r/$CODE" -b "$C"; }
 
-step "1. Состояние кластера RabbitMQ (3 узла)"
-docker exec shortlink-rabbitmq1 rabbitmqctl cluster_status \
-    | sed -n '/Running Nodes/,/Versions/p' | grep -v Versions | sed 's/^/   /'
+step "Кластер RabbitMQ"
+info "узлов в кластере: $(cluster)"
+C=$(mktemp); expect_ok "вход admin" login_wait admin adminadmin "$C"
+CODE=$(new_link "$C"); info "создана ссылка /r/$CODE"
 
-step "2. Генерируем поток кликов по ссылке"
-BODY=$(curl -s -X POST localhost:8080/api/links -H 'Content-Type: application/json' -d '{"url":"https://rabbitmq.com/"}')
-CODE=$(echo "$BODY" | sed -n 's/.*"code":"\([^"]*\)".*/\1/p')
-expect_ok "создана ссылка ($CODE)" test -n "$CODE"
-for _ in $(seq 1 10); do curl -s -o /dev/null localhost:8080/r/$CODE; done
-sleep 3 # worker обрабатывает
-C1=$(clicks_of "$CODE")
-info "счётчик кликов до аварии: $C1"
+step "Узел rabbitmq-2 аварийно завершает работу"
+k delete pod rabbitmq-2 --grace-period=5 >/dev/null
+info "члены quorum-очереди link.clicked: $(members)"
+for _ in $(seq 1 45); do [ "$(cluster)" = 2 ] && break; sleep 2; done   # нода признаётся отказавшей не сразу
+info "узлов в кластере: $(cluster)"
 
-step "3. АВАРИЯ: останавливаем один узел кластера (rabbitmq3)"
-compose stop rabbitmq3 >/dev/null
-info "rabbitmq3 остановлен; очередь link.clicked — quorum, кворум на оставшихся 2 узлах"
-docker exec shortlink-rabbitmq1 rabbitmqctl cluster_status \
-    | sed -n '/Running Nodes/,/Versions/p' | grep -v Versions | sed 's/^/   /'
-
-step "4. Поток сообщений живёт: новые клики обрабатываются"
-for _ in $(seq 1 10); do curl -s -o /dev/null localhost:8080/r/$CODE; done
+step "Поток событий живёт"
+for _ in $(seq 1 10); do clicks; done
 sleep 3
-C2=$(clicks_of "$CODE")
-info "счётчик кликов после аварии: $C2"
-if [ "${C2:-0}" -gt "${C1:-0}" ]; then pass "клики продолжают доставляться и обрабатываться (+$((C2-C1)))"; else fail "поток сообщений остановился"; fi
-info "переподключение клиента api (лог):"
-docker logs shortlink-api 2>&1 | grep 'rabbit connected' | tail -2 | sed 's/^/   /'
+C1=$(curl -sk -b "$C" "$BASE/api/links" | sed -E 's/.*"code":"'$CODE'","url":"[^"]*","clicks":([0-9]+).*/\1/')
+for _ in $(seq 1 10); do clicks; done
+sleep 3
+C2=$(curl -sk -b "$C" "$BASE/api/links" | sed -E 's/.*"code":"'$CODE'","url":"[^"]*","clicks":([0-9]+).*/\1/')
+info "кликов после отказа узла: $C1, ещё 10 переходов: $C2"
+expect_ok "worker продолжает обрабатывать очередь (10 событий доставлены)" test "$((C2-C1))" = 10
+info "переподключение клиента: $(k logs deploy/api --since=2m 2>/dev/null | grep -c 'rabbit connected') соединений"
 
-step "5. Возвращаем узел в кластер"
-compose start rabbitmq3 >/dev/null
-sleep 5
-docker exec shortlink-rabbitmq1 rabbitmqctl cluster_status \
-    | sed -n '/Running Nodes/,/Versions/p' | grep -v Versions | sed 's/^/   /'
-pass "узел вернулся в кластер, работа очереди восстановлена"
-
+step "Узел возвращается"
+expect_ok "rabbitmq-2 снова в кластере" bash -c "kubectl -n $NS exec rabbitmq-0 -- rabbitmqctl cluster_status 2>/dev/null | grep -q rabbit@rabbitmq-2"
+info "узлов в кластере: $(cluster)"
+info "члены quorum-очереди: $(members)"
+rm -f "$C"
 summary

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/devAL3X/shortlink/internal/api"
+	"github.com/devAL3X/shortlink/internal/auth"
 	"github.com/devAL3X/shortlink/internal/cache"
 	"github.com/devAL3X/shortlink/internal/config"
 	"github.com/devAL3X/shortlink/internal/events"
@@ -26,30 +27,30 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	pg, err := store.New(ctx, config.Env("DATABASE_URL",
-		"postgres://shortlink:shortlink@postgres-primary:5432/shortlink"))
+	pg, err := store.New(ctx, config.Env("DATABASE_URL"))
 	if err != nil {
 		log.Error("connect postgres", "err", err)
 		os.Exit(1)
 	}
 	defer pg.Close()
 
-	rdb := cache.New(config.Env("REDIS_ADDR", "redis:6379"))
+	rdb := cache.New(config.Env("REDIS_ADDR"))
 	defer rdb.Close()
 
 	rabbit := events.New(
-		config.EnvList("RABBIT_ADDRS", "rabbitmq1:5672,rabbitmq2:5672,rabbitmq3:5672"),
-		config.Env("RABBIT_USER", "app"),
-		config.Env("RABBIT_PASS", "app"),
+		config.EnvList("RABBIT_ADDRS"),
+		config.Env("RABBITMQ_DEFAULT_USER"),
+		config.Env("RABBITMQ_DEFAULT_PASS"),
 		log,
 	)
 	defer rabbit.Close()
 
 	svc := links.New(pg, rdb, rabbit, 5*time.Minute, log)
+	as := auth.New(pg, rdb, 8*time.Hour, log) // сессия живёт 8 часов
 
 	srv := &http.Server{
-		Addr:              config.Env("LISTEN", ":8080"),
-		Handler:           api.New(svc, log),
+		Addr:              ":8080",
+		Handler:           api.New(svc, as, log),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 

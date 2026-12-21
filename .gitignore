@@ -3,5 +3,5 @@ backups/*.sql
 .env
 *.pptx
 *.docx
+deploy/k8s/edge/tls/out/
 .zcode/
-deploy/ansible/group_vars/secrets.yml

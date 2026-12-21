@@ -14,7 +14,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/devAL3X/shortlink/internal/config"
+	"github.com/devAL3X/shortlink/internal/metrics"
 	"github.com/devAL3X/shortlink/internal/web"
 )
 
@@ -25,12 +25,13 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	apiURL, err := url.Parse(config.Env("API_ADDR", "http://api:8080"))
-	if err != nil {
-		log.Error("bad API_ADDR", "err", err)
-		os.Exit(1)
+	apiURL, _ := url.Parse("http://api:8080")
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.MaxIdleConns, transport.MaxIdleConnsPerHost = 200, 100
+	proxy := &httputil.ReverseProxy{
+		Rewrite:   func(r *httputil.ProxyRequest) { r.SetURL(apiURL); r.SetXForwarded() },
+		Transport: transport,
 	}
-	proxy := httputil.NewSingleHostReverseProxy(apiURL)
 	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
 		log.Warn("proxy error", "path", r.URL.Path, "err", err)
 		w.WriteHeader(http.StatusBadGateway)
@@ -50,11 +51,12 @@ func main() {
 	mux.Handle("/r/", proxy)
 	mux.Handle("GET /healthz", proxy)
 	mux.Handle("GET /hello", proxy)
+	mux.Handle("GET /metrics", metrics.Handler())
 	mux.Handle("/", ui)
 
 	srv := &http.Server{
-		Addr:              config.Env("LISTEN", ":8080"),
-		Handler:           mux,
+		Addr:              ":8080",
+		Handler:           metrics.Middleware("frontend", mux),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 

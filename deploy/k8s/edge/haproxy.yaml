@@ -1,0 +1,65 @@
+# HAProxy — входной балансировщик. Его конфиг (haproxy.cfg, *.lst) складывается
+# в ConfigMap haproxy-config скриптом deploy/k8s/up.sh.
+# headless-сервис: HAProxy видит поды frontend по отдельности и балансирует сам
+apiVersion: v1
+kind: Service
+metadata:
+  name: frontend-headless
+spec:
+  clusterIP: None
+  selector: {app: frontend}
+  ports: [{name: http, port: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: haproxy
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: haproxy}
+  template:
+    metadata:
+      labels: {app: haproxy}
+      annotations: {prometheus.io/scrape: "true", prometheus.io/port: "8404", prometheus.io/path: /metrics}
+    spec:
+      containers:
+        - name: haproxy
+          image: haproxy:3.2-alpine
+          ports: [{containerPort: 8080}, {containerPort: 8443}, {containerPort: 8404}]
+          volumeMounts:
+            - {name: config, mountPath: /usr/local/etc/haproxy/haproxy.cfg, subPath: haproxy.cfg}
+            - {name: config, mountPath: /usr/local/etc/haproxy/blacklist.lst, subPath: blacklist.lst}
+            - {name: config, mountPath: /usr/local/etc/haproxy/waf-signatures.lst, subPath: waf-signatures.lst}
+            - {name: certs, mountPath: /etc/haproxy/certs, readOnly: true}
+          readinessProbe: {httpGet: {path: /, port: 8404}, periodSeconds: 5}
+      volumes:
+        - {name: config, configMap: {name: haproxy-config}}
+        - {name: certs, secret: {secretName: shortlink-tls}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: haproxy
+spec:
+  type: NodePort
+  selector: {app: haproxy}
+  ports:
+    - {name: http, port: 8080, nodePort: 30080}
+    - {name: https, port: 8443, nodePort: 30443}
+---
+# HAProxy: принимает 80/443 от кого угодно, ходит только в frontend
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: edge-haproxy
+spec:
+  podSelector: {matchLabels: {app: haproxy}}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - ports: [{port: 8080}, {port: 8443}]
+    - from: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}}]
+      ports: [{port: 8404}]
+  egress:
+    - to: [{podSelector: {matchLabels: {tier: edge}}}]
+      ports: [{port: 8080}]

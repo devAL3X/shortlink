@@ -1,0 +1,106 @@
+# Сервисы приложения: frontend (вход, 2 пода), api (REST, 2 пода), worker (клики).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frontend
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: frontend}
+  template:
+    metadata:
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+      labels: {app: frontend, tier: edge}
+    spec:
+      containers:
+        - name: frontend
+          image: shortlink/frontend:local
+          imagePullPolicy: Never
+          env: [{name: GOMEMLIMIT, value: 100MiB}]   # GC подстраивается под лимит памяти контейнера
+          ports: [{containerPort: 8080}]
+          securityContext: {runAsNonRoot: true, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          readinessProbe: {httpGet: {path: /healthz, port: 8080}, periodSeconds: 5}
+          resources: {requests: {cpu: 100m, memory: 64Mi}, limits: {cpu: 2000m, memory: 128Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: frontend
+spec:
+  selector: {app: frontend}
+  ports: [{port: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: api}
+  template:
+    metadata:
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+      labels: {app: api, tier: app}
+    spec:
+      # очередь объявляется при первом подключении — ждём, пока кластер RabbitMQ соберётся
+      # из трёх нод, иначе quorum-очередь получит один член
+      initContainers:
+        - name: wait-rabbitmq
+          image: alpine
+          command: [sh, -c, 'until [ "$(getent ahostsv4 rabbitmq-amqp | cut -d" " -f1 | sort -u | wc -l)" -ge 3 ]; do sleep 2; done']
+      containers:
+        - name: api
+          image: shortlink/api:local
+          imagePullPolicy: Never
+          envFrom: [{secretRef: {name: shortlink}}]
+          env:
+            - {name: GOMEMLIMIT, value: 100MiB}   # GC подстраивается под лимит памяти контейнера
+            - name: RABBIT_ADDRS
+              value: rabbitmq-0.rabbitmq:5672,rabbitmq-1.rabbitmq:5672,rabbitmq-2.rabbitmq:5672
+          ports: [{containerPort: 8080}]
+          securityContext: {runAsNonRoot: true, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          readinessProbe: {httpGet: {path: /healthz, port: 8080}, periodSeconds: 5}
+          resources: {requests: {cpu: 100m, memory: 64Mi}, limits: {cpu: 2000m, memory: 128Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+spec:
+  selector: {app: api}
+  ports: [{port: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: worker}
+  template:
+    metadata:
+      labels: {app: worker, tier: app}
+    spec:
+      # очередь объявляется при первом подключении — ждём, пока кластер RabbitMQ соберётся
+      # из трёх нод, иначе quorum-очередь получит один член
+      initContainers:
+        - name: wait-rabbitmq
+          image: alpine
+          command: [sh, -c, 'until [ "$(getent ahostsv4 rabbitmq-amqp | cut -d" " -f1 | sort -u | wc -l)" -ge 3 ]; do sleep 2; done']
+      containers:
+        - name: worker
+          image: shortlink/worker:local
+          imagePullPolicy: Never
+          envFrom: [{secretRef: {name: shortlink}}]
+          env:
+            - {name: GOMEMLIMIT, value: 100MiB}   # GC подстраивается под лимит памяти контейнера
+            - name: RABBIT_ADDRS
+              value: rabbitmq-0.rabbitmq:5672,rabbitmq-1.rabbitmq:5672,rabbitmq-2.rabbitmq:5672
+          securityContext: {runAsNonRoot: true, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          resources: {requests: {cpu: 100m, memory: 64Mi}, limits: {cpu: 2000m, memory: 128Mi}}

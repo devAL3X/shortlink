@@ -11,8 +11,10 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand"
+	"net"
 	"net/url"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	amqp "github.com/rabbitmq/amqp091-go"
@@ -35,18 +37,37 @@ type Rabbit struct {
 	mu   sync.Mutex
 	conn *amqp.Connection
 	ch   *amqp.Channel
+
+	queue     chan string   // события кликов, ожидающие публикации
+	done      chan struct{} // закрывается, когда издатель отправил всё из очереди
+	closed    atomic.Bool
+	closeOnce sync.Once
 }
+
+// queueCap — сколько кликов может накопиться, пока брокер недоступен.
+const queueCap = 8192
+
+// ErrQueueFull возвращается, когда события кликов копятся быстрее, чем брокер принимает.
+var ErrQueueFull = errors.New("click queue is full")
 
 // New создаёт клиент; addrs — список узлов кластера (host:port).
 func New(addrs []string, user, pass string, log *slog.Logger) *Rabbit {
-	return &Rabbit{addrs: addrs, user: user, pass: pass, log: log}
+	r := &Rabbit{addrs: addrs, user: user, pass: pass, log: log,
+		queue: make(chan string, queueCap), done: make(chan struct{})}
+	go r.publishLoop()
+	return r
 }
 
-// Close закрывает текущее соединение.
+// Close дожидается отправки накопленных событий и закрывает соединение.
 func (r *Rabbit) Close() {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.closeLocked()
+	r.closeOnce.Do(func() {
+		r.closed.Store(true)
+		close(r.queue)
+		<-r.done
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.closeLocked()
+	})
 }
 
 func (r *Rabbit) closeLocked() {
@@ -110,8 +131,33 @@ type clickedEvent struct {
 	At   time.Time `json:"at"`
 }
 
-// PublishClicked публикует событие клика в очередь link.clicked.
-func (r *Rabbit) PublishClicked(ctx context.Context, code string) error {
+// PublishClicked ставит событие клика в очередь издателя и сразу возвращается:
+// обработчик редиректа не ждёт сети брокера — иначе при высокой нагрузке запросы
+// выстраиваются в очередь за соединением с RabbitMQ.
+func (r *Rabbit) PublishClicked(_ context.Context, code string) error {
+	if r.closed.Load() {
+		return net.ErrClosed
+	}
+	select {
+	case r.queue <- code:
+		return nil
+	default:
+		return ErrQueueFull
+	}
+}
+
+// publishLoop отправляет события из очереди в единственном экземпляре,
+// поэтому соединение с брокером использует без блокировок.
+func (r *Rabbit) publishLoop() {
+	defer close(r.done)
+	for code := range r.queue {
+		if err := r.publish(code); err != nil {
+			r.log.Warn("publish link.clicked failed", "code", code, "err", err)
+		}
+	}
+}
+
+func (r *Rabbit) publish(code string) error {
 	body, err := json.Marshal(clickedEvent{Code: code, At: time.Now().UTC()})
 	if err != nil {
 		return err
@@ -119,7 +165,7 @@ func (r *Rabbit) PublishClicked(ctx context.Context, code string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	publish := func() error {
-		return r.ch.PublishWithContext(ctx, "", QueueClicked, false, false, amqp.Publishing{
+		return r.ch.PublishWithContext(context.Background(), "", QueueClicked, false, false, amqp.Publishing{
 			ContentType:  "application/json",
 			DeliveryMode: amqp.Persistent,
 			Timestamp:    time.Now(),

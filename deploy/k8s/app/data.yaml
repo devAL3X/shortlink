@@ -1,0 +1,157 @@
+# Уровень данных: PostgreSQL (primary + standby), Redis, кластер RabbitMQ.
+# Сервисы называются так же, как в дефолтах приложения (postgres-primary, redis, api).
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector: {app: postgres}
+  ports: [{port: 5432}]
+---
+# postgres-primary ведёт к текущему master — поду с меткой role=master.
+# При отказе master демо повышает standby и переносит метку (demo/db_failover.sh).
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres-primary
+spec:
+  clusterIP: None
+  selector: {app: postgres, role: master}
+  ports: [{port: 5432}]
+---
+# Роль пода (master/standby) определяет сервис postgres-primary, см. pg-init.sh.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+spec:
+  serviceName: postgres
+  replicas: 2
+  selector:
+    matchLabels: {app: postgres}
+  template:
+    metadata:
+      labels: {app: postgres, tier: data}
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:17-alpine
+          args: [postgres, -c, hba_file=/etc/postgresql/pg-hba.conf, -c, listen_addresses=*, -c, wal_level=replica, -c, max_wal_senders=10, -c, max_replication_slots=10]
+          envFrom: [{secretRef: {name: shortlink}}]
+          env: [{name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}]
+          ports: [{containerPort: 5432}]
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/postgresql/data}
+            - {name: initdb, mountPath: /docker-entrypoint-initdb.d}
+            - {name: hba, mountPath: /etc/postgresql/pg-hba.conf, subPath: pg-hba.conf}
+          readinessProbe: {exec: {command: [sh, -c, pg_isready -U shortlink -d shortlink -h 127.0.0.1]}, periodSeconds: 5}
+      initContainers:
+        - name: init
+          image: postgres:17-alpine
+          command: [sh, /init/pg-init.sh]
+          envFrom: [{secretRef: {name: shortlink}}]
+          env:
+            - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+            - {name: POD_IP, valueFrom: {fieldRef: {fieldPath: status.podIP}}}
+          securityContext: {runAsUser: 70}   # postgres в alpine-образе
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/postgresql/data}
+            - {name: config, mountPath: /init}
+      volumes:
+        - {name: initdb, configMap: {name: pg-initdb}}
+        - {name: hba, configMap: {name: shortlink-config}}
+        - {name: config, configMap: {name: shortlink-config}}
+  volumeClaimTemplates:
+    - metadata: {name: data}
+      spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Gi}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: redis}
+  template:
+    metadata:
+      labels: {app: redis, tier: data}
+    spec:
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          ports: [{containerPort: 6379}]
+          readinessProbe: {exec: {command: [redis-cli, ping]}, periodSeconds: 5}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis
+spec:
+  selector: {app: redis}
+  ports: [{port: 6379}]
+---
+# Кластер RabbitMQ из трёх нод: имена нод привязаны к именам подов StatefulSet.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: rabbitmq
+spec:
+  serviceName: rabbitmq
+  replicas: 3
+  selector:
+    matchLabels: {app: rabbitmq}
+  template:
+    metadata:
+      labels: {app: rabbitmq, tier: data}
+      annotations: {prometheus.io/scrape: "true", prometheus.io/port: "15692"}   # встроенные метрики RabbitMQ
+    spec:
+      containers:
+        - name: rabbitmq
+          image: rabbitmq:4.1-management-alpine
+          envFrom: [{secretRef: {name: shortlink}}]
+          env:
+            - {name: RABBITMQ_USE_LONGNAME, value: "true"}
+            - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}   # должен идти раньше использования
+            - name: RABBITMQ_NODENAME
+              value: rabbit@$(POD_NAME).rabbitmq.shortlink.svc.cluster.local
+          ports: [{containerPort: 5672}, {containerPort: 15672}, {containerPort: 15692}]
+          volumeMounts:
+            - {name: config, mountPath: /etc/rabbitmq/rabbitmq.conf, subPath: rabbitmq.conf}
+            - {name: config, mountPath: /etc/rabbitmq/enabled_plugins, subPath: enabled_plugins}
+            - {name: data, mountPath: /var/lib/rabbitmq}
+          readinessProbe: {exec: {command: [nc, -z, 127.0.0.1, "5672"]}, periodSeconds: 10}   # rabbitmq-diagnostics поднимает Erlang VM и грузит CPU
+      # Erlang-cookie кластера: образ 4.x принимает его только файлом с правами 600
+      initContainers:
+        - name: cookie
+          image: rabbitmq:4.1-management-alpine
+          command: [sh, -c, 'cp /in/cookie /data/.erlang.cookie && chmod 600 /data/.erlang.cookie && chown rabbitmq /data/.erlang.cookie']
+          volumeMounts:
+            - {name: secret, mountPath: /in}
+            - {name: data, mountPath: /data}
+      volumes:
+        - {name: config, configMap: {name: shortlink-config}}
+        - {name: secret, secret: {secretName: shortlink, items: [{key: RABBITMQ_ERLANG_COOKIE, path: cookie}]}}
+        - {name: data, emptyDir: {}}
+---
+# только готовые ноды кластера: по числу адресов api/worker понимают, что кластер собран
+apiVersion: v1
+kind: Service
+metadata:
+  name: rabbitmq-amqp
+spec:
+  clusterIP: None
+  selector: {app: rabbitmq}
+  ports: [{name: amqp, port: 5672}]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rabbitmq
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true   # ноды кластера должны находить друг друга до готовности
+  selector: {app: rabbitmq}
+  ports: [{name: amqp, port: 5672}, {name: http, port: 15672}, {name: metrics, port: 15692}]
