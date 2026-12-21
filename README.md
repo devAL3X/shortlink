@@ -20,7 +20,7 @@ graph LR
 
 | Компонент | Назначение |
 |---|---|
-| haproxy | Единственная точка входа: TLS, редирект с 80, ACL по IP, правила WAF, round-robin на поды frontend |
+| haproxy (+coraza) | Единственная точка входа: TLS, редирект с 80, ACL по IP, лимит WAF, round-robin на поды frontend. Sidecar coraza — движок WAF с OWASP CRS, подключён по SPOE |
 | frontend | Отдаёт встроенный UI, проксирует `/api/*`, `/r/*`, `/healthz` на api |
 | api | REST: ссылки, вход, пользователи; `GET /healthz` проверяет postgres, redis, rabbitmq; `GET /metrics` |
 | worker | Консьюмер очереди `link.clicked` |
@@ -48,7 +48,7 @@ deploy/k8s/ui.sh prometheus
 deploy/k8s/ui.sh rabbitmq    # management UI (app / app)
 ```
 
-Что делает `deploy/k8s/up.sh`: создаёт kind-кластер (одна нода, наружу только 80 и 443), поднимает `vm.max_map_count` для OpenSearch, собирает три образа `shortlink/{api,frontend,worker}:local` и загружает их в kind, создаёт ConfigMap `pg-initdb` из `migrations/` и `haproxy-config` из `deploy/k8s/edge/`, выпускает сертификат в Secret `shortlink-tls`, применяет `kubectl apply -k` для `app`, `edge`, `monitoring`, `logging` и ждёт готовности. Повторный запуск обновляет только изменившееся (конфиг HAProxy — по контрольной сумме, образы — по аннотации `checksum/image`).
+Что делает `deploy/k8s/up.sh`: создаёт kind-кластер (одна нода, наружу только 80 и 443), поднимает `vm.max_map_count` для OpenSearch, собирает образы `shortlink/{api,frontend,worker,coraza}:local` и загружает их в kind, создаёт ConfigMap `pg-initdb` из `migrations/` и `haproxy-config` из `deploy/k8s/edge/`, выпускает сертификат в Secret `shortlink-tls`, применяет `kubectl apply -k` для `app`, `edge`, `monitoring`, `logging` и ждёт готовности. Повторный запуск обновляет только изменившееся (конфиг HAProxy — по контрольной сумме, образы — по аннотации `checksum/image`).
 
 Остальное: `make up / down / reset / test`. Если менялись правила Graylog или уведомление — повторить `graylog-setup.sh`.
 
@@ -66,7 +66,7 @@ deploy/k8s/ui.sh rabbitmq    # management UI (app / app)
 | 5 | `backup_restore.sh` | `pg_dump` → `DROP TABLE` → восстановление |
 | 6 | `load_test.sh` | 10 подов k6 × 20 VU; RPS, p95, распределение по подам frontend |
 | 7 | `rbac_acl_tls.sh` | Роли, ACL по IP (403), TLS и редирект с http |
-| 8 | `waf_test.sh` | Для каждого правила WAF — блокирующий и пропускающий запрос |
+| 8 | `waf_test.sh` | Лимит, блокировки Coraza + OWASP CRS (путь, параметры, тело) — для каждого правила блокирующий и пропускающий запрос |
 | 9–10 | `monitoring.sh` | Цели Prometheus, метрики приложения, журналы 7 компонентов в Graylog, алерт и предупреждение |
 
 ## Сегментация сети (этап 4)
@@ -91,7 +91,7 @@ deploy/k8s/ui.sh rabbitmq    # management UI (app / app)
 - **RBAC:** роли `admin` и `user`. Пароли — bcrypt, сессия — случайный токен в Redis, cookie `HttpOnly; Secure; SameSite=Lax`. User видит и меняет только свои ссылки, управление пользователями — только admin, анониму доступны `/r/` и `/healthz`. Защита от CSRF: проверка `Origin` и JSON-тело у изменяющих запросов.
 - **ACL:** список адресов `deploy/k8s/edge/blacklist.lst` → 403.
 - **TLS:** терминируется на HAProxy, порт 80 перенаправляет на https. Отзыв и замена — [docs/tls.md](docs/tls.md).
-- **WAF:** лимит 10 запросов в минуту на адрес, сигнатуры сканеров и инъекций, разрешённые методы. Правила и процедура проверки — [docs/waf.md](docs/waf.md).
+- **WAF:** лимит 10 запросов в минуту на адрес; движок Coraza + OWASP Core Rule Set (SQLi, XSS, path traversal, сканеры — в пути, параметрах, заголовках и теле); разрешённые методы. Правила и процедура проверки — [docs/waf.md](docs/waf.md).
 - **Мониторинг ИБ:** Graylog считает события в журналах за 5 минут: `ERROR` в api/worker — сбой (уведомление-алерт), больше 5 ответов 403/429 от HAProxy — предупреждение.
 
 Пароли и ключи лежат в манифестах открыто: стенд локальный и учебный. В проде — External Secrets или Vault, несколько узлов, mTLS между сервисами и автоматический failover. Подробно о надёжности и её параметрах — [docs/reliability.md](docs/reliability.md).
@@ -113,7 +113,7 @@ migrations/                   схема БД: links, link_events, роль ре
 deploy/k8s/
   up.sh, ui.sh, kind-config.yaml
   app/         сервисы приложения, данные, Secret, ConfigMap, NetworkPolicy
-  edge/        HAProxy: конфиг, ACL, сигнатуры WAF, выпуск сертификата
+  edge/        HAProxy: конфиг, ACL, SPOE; coraza/: образ движка WAF с OWASP CRS; выпуск сертификата
   monitoring/  Prometheus, экспортеры, Grafana (генерируется build_grafana.py)
   logging/     Graylog, OpenSearch, MongoDB, Fluent Bit, graylog-setup.sh
   k6/          нагрузочный скрипт и Job
@@ -133,6 +133,6 @@ Dockerfile                    три сервиса через build-arg SERVICE
 | 5. Отказоустойчивость, бэкапы | репликация PostgreSQL, кластер RabbitMQ, `demo/db_failover.sh`, `demo/broker_failover.sh`, `demo/backup_restore.sh` |
 | 6. Балансировка, нагрузка | HAProxy, frontend ×2, api ×2, `deploy/k8s/k6/`, `demo/load_test.sh` |
 | 7. RBAC, ACL, TLS | `internal/auth`, `blacklist.lst`, `deploy/k8s/edge/tls/`, `demo/rbac_acl_tls.sh` |
-| 8. WAF | `deploy/k8s/edge/haproxy.cfg`, `demo/waf_test.sh` |
+| 8. WAF | `deploy/k8s/edge/haproxy.cfg`, `deploy/k8s/edge/coraza/`, `demo/waf_test.sh` |
 | 9. Prometheus + Grafana | `internal/metrics`, `deploy/k8s/monitoring/` |
 | 10. Мониторинг ИБ | `deploy/k8s/logging/`, `demo/monitoring.sh` |

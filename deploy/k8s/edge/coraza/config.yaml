@@ -1,0 +1,18 @@
+# coraza-spoa слушает только localhost: с ним говорит HAProxy из этого же пода
+bind: 127.0.0.1:9000
+log_format: json
+default_application: shortlink
+
+applications:
+  - name: shortlink
+    # рекомендуемый базовый конфиг Coraza + OWASP Core Rule Set v4 (встроен в образ)
+    directives: |
+      Include @coraza.conf-recommended
+      Include @crs-setup.conf.example
+      # методы, которые нужны приложению; остальное CRS блокирует (правило 911100)
+      SecAction "id:900200,phase:1,nolog,pass,t:none,setvar:tx.allowed_methods=GET HEAD POST OPTIONS PATCH DELETE"
+      Include @owasp_crs/*.conf
+      SecRuleEngine On
+    # HAProxy передаёт только запросы, хранить транзакции для проверки ответов не нужно
+    response_check: false
+    log_format: json

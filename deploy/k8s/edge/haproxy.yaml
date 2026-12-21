@@ -1,5 +1,6 @@
-# HAProxy — входной балансировщик. Его конфиг (haproxy.cfg, *.lst) складывается
-# в ConfigMap haproxy-config скриптом deploy/k8s/up.sh.
+# HAProxy — входной балансировщик. Его конфиг (haproxy.cfg, coraza.cfg, *.lst)
+# складывается в ConfigMap haproxy-config скриптом deploy/k8s/up.sh.
+# В том же поде — sidecar coraza: движок WAF, HAProxy передаёт ему запросы по SPOE.
 # headless-сервис: HAProxy видит поды frontend по отдельности и балансирует сам
 apiVersion: v1
 kind: Service
@@ -30,9 +31,11 @@ spec:
           volumeMounts:
             - {name: config, mountPath: /usr/local/etc/haproxy/haproxy.cfg, subPath: haproxy.cfg}
             - {name: config, mountPath: /usr/local/etc/haproxy/blacklist.lst, subPath: blacklist.lst}
-            - {name: config, mountPath: /usr/local/etc/haproxy/waf-signatures.lst, subPath: waf-signatures.lst}
+            - {name: config, mountPath: /usr/local/etc/haproxy/coraza.cfg, subPath: coraza.cfg}
             - {name: certs, mountPath: /etc/haproxy/certs, readOnly: true}
           readinessProbe: {httpGet: {path: /, port: 8404}, periodSeconds: 5}
+        - name: coraza
+          image: shortlink/coraza:local
       volumes:
         - {name: config, configMap: {name: haproxy-config}}
         - {name: certs, secret: {secretName: shortlink-tls}}

@@ -13,27 +13,31 @@ docker exec "$NAME-control-plane" sysctl -w vm.max_map_count=262144 >/dev/null
 for s in api frontend worker; do
   echo "сборка shortlink/$s"; docker build -q --build-arg SERVICE=$s -t "shortlink/$s:local" . >/dev/null
 done
-kind load docker-image shortlink/{api,frontend,worker}:local --name "$NAME" >/dev/null
+echo "сборка shortlink/coraza"; docker build -q -t shortlink/coraza:local deploy/k8s/edge/coraza >/dev/null
+kind load docker-image shortlink/{api,frontend,worker,coraza}:local --name "$NAME" >/dev/null
 
 kubectl apply -f deploy/k8s/app/namespace.yaml
 # конфиги, которые удобнее держать обычными файлами (SQL-схема, конфиг HAProxy)
 kubectl -n $NAME create configmap pg-initdb --from-file=migrations \
   --dry-run=client -o yaml | kubectl apply -f -
 # при изменении конфига HAProxy его под нужно перезапустить — сравниваем контрольную сумму
-SUM=$(cat deploy/k8s/edge/haproxy.cfg deploy/k8s/edge/blacklist.lst deploy/k8s/edge/waf-signatures.lst | sha256sum)
+SUM=$(cat deploy/k8s/edge/haproxy.cfg deploy/k8s/edge/blacklist.lst deploy/k8s/edge/coraza.cfg | sha256sum)
 PREV=$(kubectl -n $NAME get configmap haproxy-config -o jsonpath='{.metadata.annotations.checksum}' 2>/dev/null || true)
 kubectl -n $NAME create configmap haproxy-config \
   --from-file=deploy/k8s/edge/haproxy.cfg --from-file=deploy/k8s/edge/blacklist.lst \
-  --from-file=deploy/k8s/edge/waf-signatures.lst --dry-run=client -o yaml \
+  --from-file=deploy/k8s/edge/coraza.cfg --dry-run=client -o yaml \
   | sed "/^  name: haproxy-config$/a\  annotations:\n    checksum: $SUM" | kubectl apply -f -
-[ "$PREV" != "$SUM" ] && kubectl -n $NAME rollout restart deploy/haproxy
-[ -f deploy/k8s/edge/tls/out/tls.pem+key ] || deploy/k8s/edge/tls/gen-certs.sh
+[ -n "$PREV" ] && [ "$PREV" != "$SUM" ] && kubectl -n $NAME rollout restart deploy/haproxy
+# сертификат выпускается один раз, в новом кластере он только загружается в Secret
+[ -f deploy/k8s/edge/tls/out/tls.pem+key ] || (cd deploy/k8s/edge/tls && ./gen-certs.sh)
+kubectl -n $NAME get secret shortlink-tls >/dev/null 2>&1 || (cd deploy/k8s/edge/tls && kubectl -n shortlink create secret generic shortlink-tls \
+  --from-file=tls.pem=out/tls.pem+key --from-file=ca.pem=out/ca.pem >/dev/null)
 
 for dir in app edge monitoring logging; do
   [ -d deploy/k8s/$dir ] && kubectl apply -k deploy/k8s/$dir
 done
 # первый запуск кластера: master становится pod 0 (после переключения метка уже на другом поде)
-[ -z "$(kubectl -n $NAME get endpointslices -l kubernetes.io/service-name=postgres-primary -o jsonpath='{.items[*].endpoints}' 2>/dev/null)" ] \
+[ -z "$(kubectl -n $NAME get pod postgres-0 -o jsonpath='{.metadata.labels.role}' 2>/dev/null)" ] \
   && kubectl -n $NAME label pod postgres-0 role=master --overwrite >/dev/null 2>&1 || true
 # тег образа не меняется, поэтому пересоздаём поды при изменении содержимого образов
 IMGSUM=$(docker image inspect shortlink/{api,frontend,worker}:local --format '{{.Id}}' | sha256sum)

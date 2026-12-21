@@ -38,7 +38,7 @@ info "запрещаемый адрес: $BAD (под acl-client)"
 apply_blacklist() {   # ConfigMap с/blacklist; при изменении HAProxy перезапускается
     { cat deploy/k8s/edge/blacklist.lst; [ -n "${1:-}" ] && echo "$1"; } > /tmp/blacklist.lst
     kubectl -n $NS create configmap haproxy-config --from-file=deploy/k8s/edge/haproxy.cfg \
-      --from-file=blacklist.lst=/tmp/blacklist.lst --from-file=deploy/k8s/edge/waf-signatures.lst \
+      --from-file=blacklist.lst=/tmp/blacklist.lst --from-file=deploy/k8s/edge/coraza.cfg \
       --dry-run=client -o yaml | kubectl apply -f - >/dev/null
     k rollout restart deploy/haproxy >/dev/null; k rollout status deploy/haproxy --timeout=120s >/dev/null
 }
