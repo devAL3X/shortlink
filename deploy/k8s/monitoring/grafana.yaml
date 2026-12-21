@@ -305,6 +305,60 @@ data:
          "legendFormat": "{{service}}"
         }
        ]
+      },
+      {
+       "type": "timeseries",
+       "title": "Диск: операции ввода-вывода в секунду (IOPS)",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "prom"
+       },
+       "gridPos": {
+        "x": 0,
+        "y": 35,
+        "w": 12,
+        "h": 7
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "iops"
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "expr": "sum by (device) (rate(node_disk_reads_completed_total[1m]) + rate(node_disk_writes_completed_total[1m]))",
+         "legendFormat": "{{device}}"
+        }
+       ]
+      },
+      {
+       "type": "timeseries",
+       "title": "Диск: занятость (%)",
+       "datasource": {
+        "type": "prometheus",
+        "uid": "prom"
+       },
+       "gridPos": {
+        "x": 12,
+        "y": 35,
+        "w": 12,
+        "h": 7
+       },
+       "fieldConfig": {
+        "defaults": {
+         "unit": "percent"
+        },
+        "overrides": []
+       },
+       "targets": [
+        {
+         "refId": "A",
+         "expr": "sum by (device) (rate(node_disk_io_time_seconds_total[1m])) * 100",
+         "legendFormat": "{{device}}"
+        }
+       ]
       }
      ]
     }

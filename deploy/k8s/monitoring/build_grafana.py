@@ -40,6 +40,10 @@ panels = [
           ['sum(rabbitmq_queue_messages_ready)'], "short", 0, 28),
     panel("Память подов shortlink, МиБ",
           ['sum by (pod) (container_memory_working_set_bytes{namespace="shortlink", container=""}) / 1024 / 1024'], "MiB", 12, 28),
+    panel("Диск: операции ввода-вывода в секунду (IOPS)",
+          ['sum by (device) (rate(node_disk_reads_completed_total[1m]) + rate(node_disk_writes_completed_total[1m]))'], "iops", 0, 35, legend="{{device}}"),
+    panel("Диск: занятость (%)",
+          ['sum by (device) (rate(node_disk_io_time_seconds_total[1m])) * 100'], "percent", 12, 35, legend="{{device}}"),
 ]
 
 dashboard = {
